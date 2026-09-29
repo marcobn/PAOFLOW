@@ -63,6 +63,9 @@ def do_spin_texture(data_controller):
     for ik in range(snktot):
         txtaux[ik] = texture_k(arrays['v_k'][ik, :, :, 0], Sj)
 
-    txtaux = np.take(txtaux, ind_plot, axis=2)
-    arrays['sktxt'] = write_texture(data_controller, 'spin', E_k_full, txtaux, ind_plot)
+    # keep the rank-local k slice for downstream k-summed routines (REE);
+    # the gathered full-grid array is only used for writing files on rank 0
+    txtaux = np.ascontiguousarray(np.take(txtaux, ind_plot, axis=2))
+    write_texture(data_controller, 'spin', E_k_full, txtaux, ind_plot)
+    arrays['sktxt'] = txtaux
     E_k_full = None
