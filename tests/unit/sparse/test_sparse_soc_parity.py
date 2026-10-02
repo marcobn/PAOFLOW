@@ -252,7 +252,7 @@ def test_rashba_edelstein_intra_matches_the_window_truncated_dense_sum(fe):
     acc = np.array([np.sum(np.real(gaussian(e, E, delta) * sv)) for e in ene])
     jc = np.array([np.sum(np.real(gaussian(e, E, delta) * vv)) for e in ene])
     chi = -HBAR * acc / (jc * ELECTRONVOLT_SI * BOHR_RADIUS_CM + 1e-30)
-    got = _files(s, 'spin_reeEf_xy.dat')[:, 1]
+    got = _files(s, 'spin_reeEf_yx.dat')[:, 1]
     assert np.abs(chi - got).max() < 1e-5 * np.abs(chi).max()
 
 

@@ -101,25 +101,27 @@ def do_rashba_edelstein(
 
 
 def _local_texture(data_controller, Op_text, snktot: int, nstates: int):
-    """This rank's k-slice of a texture that ``do_spin_texture`` gathered on rank 0.
+    """Real part of this rank's texture, in the k-distribution of ``pksp``.
 
-    Notes
-    -----
-    In a serial run the gathered array is the local one; under MPI it is
-    scattered back to the k-distribution of ``pksp`` (previously the
-    gathered array was reshaped to the local k count, which only works on
-    one rank).
+    Parameters
+    ----------
+    data_controller : DataController
+        Unused; kept for the call signature.
+    Op_text : np.ndarray, shape ``(nk_local, 3, nstates)``
+        ``sktxt``/``oktxt`` as ``do_spin_texture``/``do_orbital_texture`` store them: the
+        rank-local k slice (the gathered full grid is only used to write the files on rank 0).
+    snktot : int
+        Number of local k-points.
+    nstates : int
+        Number of selected bands.
+
+    Returns
+    -------
+    np.ndarray, shape ``(snktot, 3, nstates)``
     """
     import numpy as np
 
-    from ..utils.communication import scatter_full
-
-    if data_controller.comm.Get_size() == 1:
-        return np.real(Op_text).reshape(snktot, 3, nstates)
-    full = None
-    if data_controller.rank == 0:
-        full = np.ascontiguousarray(np.real(Op_text).reshape(-1, 3, nstates))
-    return scatter_full(full, data_controller.data_attributes['npool'])
+    return np.real(Op_text).reshape(snktot, 3, nstates)
 
 
 def ree_tensor(
@@ -305,12 +307,16 @@ def do_rashba_edelstein_intra(data_controller, prefix_file, ene, delta, ipol, sp
     nktot = arrays['pksp'].shape[0]
     nawf = attributes['nawf']
 
+    # Loop-invariant: does not depend on ik/ispin, so compute it once instead
+    # of nktot*nspin times.
+    Op1_eff = 0.5 * (P @ Op1[spol, :, :] + Op1[spol, :, :] @ P)
+
     spin_velocity = np.zeros((nktot, nawf, nspin), dtype=complex)
     velocity_squared = np.zeros((nktot, nawf, nspin), dtype=complex)
     for ik in range(nktot):
         for ispin in range(nspin):
             spin_velocity[ik, :, ispin], velocity_squared[ik, :, ispin] = ree_intra_products_k(
-                0.5 * (P @ Op1[spol, :, :] + Op1[spol, :, :] @ P),
+                Op1_eff,
                 arrays['dHksp'][ik, ipol, :, :, ispin],
                 arrays['v_k'][ik, :, :, ispin],
                 arrays['degen'][ispin][ik],
@@ -396,5 +402,6 @@ def ree_intra_from_products(
         if twoD:
             chi *= lt / st
 
-    facc = '%s_reeEf_%s%s.dat' % (prefix_file, str(LL[ipol]), str(LL[spol]))
+    # Match do_rashba_edelstein's Ekai_{S}{v} naming: S (spol) first, v (ipol) second.
+    facc = '%s_reeEf_%s%s.dat' % (prefix_file, str(LL[spol]), str(LL[ipol]))
     data_controller.write_file_row_col(facc, ene, chi)

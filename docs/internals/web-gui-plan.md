@@ -547,7 +547,7 @@ used in the tables:
 | `spin-texture-bands.dat` (k, E, S_x, S_y, S_z, blocks per band) or `spin_text_band_{ib}.npz`; same for `orbital-…` | text, npz | none | none |
 | `effective_masses_{s}.dat`, `effmass_{ij}_{s}.dat` | text (two formats) | none | none |
 | `Z2.dim`, `weyl_points.dat`, Berry-phase file, `ipr.npy` | text, npy | none | none |
-| Rashba–Edelstein `[orbital_]kai.dat`, `…current.dat`, `…Ekai_{ij}.dat`, `{spin,orbital}_reeEf_{i}{s}.dat` | text, 2col | 2col files only | none |
+| Rashba–Edelstein `[orbital_]kai.dat`, `…current.dat`, `…Ekai_{ij}.dat`, `{spin,orbital}_reeEf_{s}{i}.dat` | text, 2col | 2col files only | none |
 | linear response `SHC_{EVEN,ODD}_…`, `REE_…`, `AHC_{ci}…`, `Cond_{ci}…` | 2col+H (units in the header) | none (`read_dos_PAO` fails on `#`) | none |
 | NLO `{shift,shiftm,injectc,injectm,shgr,shgi,shga}_{abc}[_{s}].dat`, `shgt{r,i}_{term}_{abc}.dat` | 2col (μA/V², A V⁻² s⁻¹, pm/V; sheet units in 2D) | `nonlinear_plots.component_files` | `plot_nonlinear`, `plot_shg_terms` |
 | molecule `beta_T_{r,i}_{abc}.dat`, `dmudt_…`, `beta_{molecular,hrs,depolarization,coupled}.dat` | 2col and text | none | `plot_molecular_beta` |
