@@ -34,10 +34,11 @@ def test_d_kernels_are_hermitian_with_the_l_dot_s_spectrum(layout, theta, phi):
     assert np.sum(np.abs(eigenvalues - 1.0) < 1e-12) == 6  # j = 5/2: L.S = l / 2 = 1
     assert np.sum(np.abs(eigenvalues + 1.5) < 1e-12) == 4  # j = 3/2: L.S = -(l + 1) / 2
     assert np.sum(np.abs(eigenvalues) < 1e-12) == 2 * norb - 10  # nothing outside the d shell
-    # the same d block as soc_d_spds, written independently, and as the generic builder
+    # the same d block as soc_d_spds, written independently, and as the generic builder at
+    # phi + pi (the legacy kernels lack the Condon-Shortley sign: docs/internals/soc-conventions.md)
     reference = _d_block(soc.soc_d_spds(theta, phi, 10), 4, 10)
     np.testing.assert_allclose(_d_block(kernel, start, norb), reference, atol=1e-15)
-    np.testing.assert_allclose(reference, soc._shell_soc_block(theta, phi, 2), atol=1e-15)
+    np.testing.assert_allclose(reference, soc._shell_soc_block(theta, phi + np.pi, 2), atol=1e-15)
 
 
 @pytest.mark.parametrize('layout', sorted(P_LAYOUTS))

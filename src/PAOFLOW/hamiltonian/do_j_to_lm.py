@@ -15,10 +15,25 @@ Conventions follow Quantum ESPRESSO / ``projwfc.x``:
 * p orbitals:  ``p_z, p_x, p_y``
 * d orbitals:  ``d_z2, d_zx, d_zy, d_x2-y2, d_xy``
 
-The per-shell transformation matrices below are taken from a validated
-notebook (J basis -> QE real harmonics, ``global_spin_block`` order) and have
-been checked for unitarity.  Only s, p and d shells (l = 0, 1, 2) are
-implemented.
+The per-shell transformation matrices are generated from the construction
+used by Quantum ESPRESSO for the fully-relativistic atomic wavefunctions
+(``atomic_wfc_so`` in ``Modules/atomic_wfc_mod.f90``, with ``upflib/spinor.f90``,
+``upflib/sph_ind.f90`` and ``rot_ylm`` of ``upflib/init_us_1.f90``), which is also
+the construction of PAOFLOW's own spinor harmonics
+(:func:`PAOFLOW.projection.do_atwfc_proj.calc_ylmg_so`).  For each ``(l, j)``
+block (``j = l-1/2`` first, then ``j = l+1/2``) and ``m_j`` ascending,
+
+    |l j m_j> = sum_sigma CG(l, j, m_j, sigma) Y_{l, m_j - sigma} chi_sigma,
+
+with the complex harmonics expressed in the QE real (cubic) harmonics, which
+carry the Condon-Shortley sign (p_x ~ -x, p_y ~ -y, d_xz ~ -xz, ...).  The common
+factor ``i**l`` of QE's atomic wavefunctions is the same in the collinear basis
+and is left out.  Shells l = 0..3 are implemented.
+
+Note: the hand-written ``U_p``/``U_d`` matrices used before mixed the
+``j = l-1/2`` and ``j = l+1/2`` states of equal ``m_j`` (overlaps 1/3 and 0.94 for
+p), so the rotated Hamiltonian had scrambled spin and orbital character
+(eigenvalues were unaffected).
 """
 
 import numpy as np
@@ -28,18 +43,19 @@ _L_LETTER = {0: 's', 1: 'p', 2: 'd', 3: 'f'}
 
 # QE / projwfc.x real spherical-harmonic order within each l shell (the lm,
 # "after" ordering).  p: pz, px, py.  d: dz2, dzx, dzy, dx2-y2, dxy.
-ORBITALS_QE = {0: ['s'], 1: ['pz', 'px', 'py'], 2: ['dz2', 'dzx', 'dzy', 'dx2-y2', 'dxy']}
+ORBITALS_QE = {
+    0: ['s'],
+    1: ['pz', 'px', 'py'],
+    2: ['dz2', 'dzx', 'dzy', 'dx2-y2', 'dxy'],
+    3: ['fz3', 'fxz2', 'fyz2', 'fz(x2-y2)', 'fxyz', 'fx(x2-3y2)', 'fy(3x2-y2)'],
+}
 
 
 def n_real_orbitals_l(l):
     """Number of real (lm) orbitals for angular momentum ``l``."""
-    if l == 0:
-        return 1
-    if l == 1:
-        return 3
-    if l == 2:
-        return 5
-    raise NotImplementedError('Only l = 0, 1, 2 (s, p, d) are implemented.')
+    if l in (0, 1, 2, 3):
+        return 2 * l + 1
+    raise NotImplementedError('Only l = 0, 1, 2, 3 (s, p, d, f) are implemented.')
 
 
 def shell_dimension(l):
@@ -56,78 +72,97 @@ def spin_block_to_orbital_spin(U, norb):
     return U[perm, :]
 
 
+def _qe_spinor_cg(l, j, m, spin):
+    """QE ``spinor(l, j, m, spin)`` (upflib/spinor.f90): Clebsch-Gordan coefficient.
+
+    ``m`` is QE's integer index (``m_j - 1/2`` for ``j = l+1/2``, ``m_j + 1/2`` for
+    ``j = l-1/2``), ``spin`` 1 (up) or 2 (down).
+    """
+    d = 1.0 / (2 * l + 1)
+    if abs(j - l - 0.5) < 1e-8:
+        return np.sqrt((l + m + 1) * d) if spin == 1 else np.sqrt((l - m) * d)
+    if m < -l + 1:
+        return 0.0
+    return np.sqrt((l - m + 1) * d) if spin == 1 else -np.sqrt((l + m) * d)
+
+
+def _qe_sph_ind(l, j, m, spin):
+    """QE ``sph_ind(l, j, m, spin)`` (upflib/sph_ind.f90): m_l of the spin component, or None."""
+    if abs(j - l - 0.5) < 1e-8:
+        r = m if spin == 1 else m + 1
+    else:
+        if m < -l + 1:
+            return None
+        r = m - 1 if spin == 1 else m
+    return r if -l <= r <= l else None
+
+
+def qe_rot_ylm(l):
+    """QE ``rot_ylm`` for one l: ``R[m_l + l, n]`` with ``Y_{m_l} = sum_n R Y^real_n``.
+
+    Real harmonics in QE order (m = 0, then cos/sin pairs for |m| = 1..l).  The complex
+    harmonics obtained are the standard Condon-Shortley ones because the QE real
+    harmonics carry the factor (-1)^m.
+    """
+    R = np.zeros((2 * l + 1, 2 * l + 1), dtype=complex)
+    R[l, 0] = 1.0
+    s2 = np.sqrt(2.0)
+    for n1 in range(2, 2 * l + 1, 2):
+        m = n1 // 2
+        R[l - m, n1 - 1] = (-1) ** m / s2
+        R[l - m, n1] = -1j * (-1) ** m / s2
+        R[l + m, n1 - 1] = 1.0 / s2
+        R[l + m, n1] = 1j / s2
+    return R
+
+
+def qe_spinor_shell(l):
+    """J -> QE real basis matrix of one shell, ``spin_block`` row order.
+
+    Column ``J`` is a fully-relativistic atomic state in the projwfc.x order
+    (``j = l-1/2`` block, then ``j = l+1/2``; ``m_j`` ascending); rows are
+    ``[up: real m = 1..2l+1][down: same]``.  Transcribed from QE's ``atomic_wfc_so``.
+    """
+    n = n_real_orbitals_l(l)
+    R = qe_rot_ylm(l)
+    cols = []
+    for j in [0.5] if l == 0 else [l - 0.5, l + 0.5]:
+        for m in range(-l - 1, l + 1):
+            f = (_qe_spinor_cg(l, j, m, 1), _qe_spinor_cg(l, j, m, 2))
+            if max(abs(f[0]), abs(f[1])) < 1e-8:
+                continue
+            c = np.zeros(2 * n, dtype=complex)
+            for s in (1, 2):
+                ml = _qe_sph_ind(l, j, m, s)
+                if abs(f[s - 1]) > 1e-8 and ml is not None:
+                    c[(s - 1) * n : s * n] += f[s - 1] * R[ml + l, :]
+            cols.append(c)
+    return np.array(cols).T
+
+
+def U_l_QE(l, output_order='spin_block'):
+    """Per-shell J -> QE real transformation matrix for l = 0, 1, 2 or 3."""
+    U = qe_spinor_shell(l)
+    if output_order == 'spin_block':
+        return U
+    if output_order == 'orbital_spin':
+        return spin_block_to_orbital_spin(U, norb=n_real_orbitals_l(l))
+    raise ValueError("output_order must be 'spin_block' or 'orbital_spin'.")
+
+
 def U_s_QE(output_order='spin_block'):
     """l = 0 block, J basis -> QE real basis.  Columns |1/2,-1/2>, |1/2,+1/2>."""
-    return np.array(
-        [
-            [0, 1],
-            [1, 0],
-        ],
-        dtype=complex,
-    )
+    return U_l_QE(0, output_order)
 
 
 def U_p_QE(output_order='spin_block'):
     """l = 1 block, J basis -> QE real basis.  QE order p_z, p_x, p_y."""
-    sqrt = np.sqrt
-    i = 1j
-
-    U = np.array(
-        [
-            [0, -1 / sqrt(3), 0, 0, sqrt(2 / 3), 0],
-            [-1 / sqrt(3), 0, 0, 1 / sqrt(6), 0, -1 / sqrt(2)],
-            [i / sqrt(3), 0, 0, -i / sqrt(6), 0, -i / sqrt(2)],
-            [1 / sqrt(3), 0, 0, sqrt(2 / 3), 0, 0],
-            [0, -1 / sqrt(3), 1 / sqrt(2), 0, -1 / sqrt(6), 0],
-            [0, -i / sqrt(3), -i / sqrt(2), 0, -i / sqrt(6), 0],
-        ],
-        dtype=complex,
-    )
-
-    if output_order == 'spin_block':
-        return U
-    if output_order == 'orbital_spin':
-        return spin_block_to_orbital_spin(U, norb=3)
-    raise ValueError("output_order must be 'spin_block' or 'orbital_spin'.")
+    return U_l_QE(1, output_order)
 
 
 def U_d_QE(output_order='spin_block'):
     """l = 2 block, J basis -> QE real basis.  QE order d_z2, d_zx, d_zy, d_x2-y2, d_xy."""
-    sqrt = np.sqrt
-    i = 1j
-
-    U = np.array(
-        [
-            [0, 0, -sqrt(2 / 5), 0, 0, 0, 0, sqrt(3 / 5), 0, 0],
-            [0, -sqrt(3 / 10), 0, 1 / sqrt(10), 0, 0, 1 / sqrt(5), 0, -sqrt(2 / 5), 0],
-            [0, i * sqrt(3 / 10), 0, i / sqrt(10), 0, 0, -i / sqrt(5), 0, -i * sqrt(2 / 5), 0],
-            [-sqrt(2 / 5), 0, 0, 0, 0, 1 / sqrt(10), 0, 0, 0, 1 / sqrt(2)],
-            [i * sqrt(2 / 5), 0, 0, 0, 0, -i / sqrt(10), 0, 0, 0, i / sqrt(2)],
-            [0, sqrt(2 / 5), 0, 0, 0, 0, sqrt(3 / 5), 0, 0, 0],
-            [1 / sqrt(10), 0, -sqrt(3 / 10), 0, 0, sqrt(2 / 5), 0, -1 / sqrt(5), 0, 0],
-            [-i / sqrt(10), 0, -i * sqrt(3 / 10), 0, 0, -i * sqrt(2 / 5), 0, -i / sqrt(5), 0, 0],
-            [0, 0, 0, sqrt(2 / 5), 1 / sqrt(2), 0, 0, 0, 1 / sqrt(10), 0],
-            [0, 0, 0, i * sqrt(2 / 5), -i / sqrt(2), 0, 0, 0, i / sqrt(10), 0],
-        ],
-        dtype=complex,
-    )
-
-    if output_order == 'spin_block':
-        return U
-    if output_order == 'orbital_spin':
-        return spin_block_to_orbital_spin(U, norb=5)
-    raise ValueError("output_order must be 'spin_block' or 'orbital_spin'.")
-
-
-def U_l_QE(l, output_order='spin_block'):
-    """Per-shell J -> QE real transformation matrix for l = 0, 1, or 2."""
-    if l == 0:
-        return U_s_QE(output_order=output_order)
-    if l == 1:
-        return U_p_QE(output_order=output_order)
-    if l == 2:
-        return U_d_QE(output_order=output_order)
-    raise NotImplementedError('Only s, p, d blocks are implemented: l = 0, 1, 2.')
+    return U_l_QE(2, output_order)
 
 
 def block_diag(mats):
@@ -191,14 +226,14 @@ def build_U_spd(shells, output_order='global_spin_block', check_unitary=True):
         U = block_diag(blocks)
     else:
         raise ValueError(
-            "output_order must be 'global_spin_block', 'spin_block', or " "'orbital_spin'."
+            "output_order must be 'global_spin_block', 'spin_block', or 'orbital_spin'."
         )
 
     if check_unitary:
         err = np.max(np.abs(U.conj().T @ U - np.eye(U.shape[1], dtype=complex)))
         if err > 1e-12:
             raise ValueError(
-                'J -> lm transformation matrix is not unitary. ' 'max |U^dag U - I| = %g' % err
+                'J -> lm transformation matrix is not unitary. max |U^dag U - I| = %g' % err
             )
     return U
 
@@ -371,7 +406,7 @@ def j_to_lm_hamiltonian(data_controller, shells=None, check_unitary=True):
             'shells = %s\n'
             'This usually means the atom/shell order differs from the '
             'Hamiltonian, the pseudopotential has extra radial channels, or a '
-            "shell with l > 2 is present. Pass an explicit 'shells' list to "
+            "shell with l > 3 is present. Pass an explicit 'shells' list to "
             'match the Hamiltonian ordering.' % (U.shape[0], HRs.shape[0], shells)
         )
 

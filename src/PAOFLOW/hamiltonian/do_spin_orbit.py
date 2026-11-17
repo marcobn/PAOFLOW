@@ -14,204 +14,48 @@ import numpy as np
 # ``orb_pseudo[n] == 'generic'`` (set by :meth:`DataController.build_arrays_adhoc_soc`
 # for any layout not covered by the hardcoded set).
 #
-# The convention follows the existing kernels:
+# Convention:
 #   * Tesseral order per shell: m=0, then (m=+kc, m=+ks) for k=1..l
 #     (i.e. for l=1: pz, px, py; for l=2: dz2, dxz, dyz, dx2-y2, dxy;
-#     for l=3: fz3, fxz2,fyz2, fzx2-y2, fxyz, fxx2-3y2, fy3x2-y2)
+#     for l=3: fz3, fxz2, fyz2, fz(x2-y2), fxyz, fx(x2-3y2), fy(3x2-y2)).
+#   * The QE real harmonics (``ylmr2``) and PAOFLOW's own (``calc_ylmg``) carry the
+#     Condon-Shortley sign: p_x ~ -x, p_y ~ -y, d_xz ~ -xz, d_yz ~ -yz, ...  The L
+#     matrices are built in exactly that basis.
 #   * Quantisation axis n̂ = (sinθ cosφ, sinθ sinφ, cosθ);
 #     θ̂ = (cosθ cosφ, cosθ sinφ, -sinθ); φ̂ = (-sinφ, cosφ, 0).
 #   * H_UU = +(L·n̂)/2,  H_DD = -(L·n̂)/2,
 #     H_UD = (L·θ̂ - i L·φ̂)/2,  H_DU = H_UD†.
+#
+# Note on the hardcoded ``soc_<l>_<token>`` kernels further below: they were written
+# for real harmonics WITHOUT the Condon-Shortley sign, i.e. with Lx, Ly of the opposite
+# sign.  On a QE/PAOFLOW Hamiltonian that is the true L·S with the spin frame rotated by
+# pi about z, i.e. M rotated by pi about z (energies unaffected for M || z or in-plane, or with
+# C2z / sigma_h symmetry; in-plane DMI and J_xz, J_yz of the wrong sign), and kernel_legacy(θ, φ) = kernel(θ, φ + π).
+# The p kernel of 'ps' and the d kernels of 'spd', 'sspd', 'ssppd' (non-Hermitian before 16 Nov 2026)
+# are built that way by ``_placed_shell_block``.  They are kept
+# for reference only; ``do_spin_orbit_H`` builds every layout with ``build_generic_soc``.
 
 
 def _angular_momentum_matrices(l):
     """Return ``(Lx, Ly, Lz)`` as Hermitian ``(2l+1, 2l+1)`` complex matrices
-    in the QE real-tesseral basis.
+    in the QE real-tesseral basis (Condon-Shortley signs), for l = 0..3.
 
-    Hardcoded for ``l = 0, 1, 2, 3`` (the only channels exposed by the rest
-    of PAOFLOW's adhoc SOC).  Values are read off the existing
-    ``soc_p_*`` / ``soc_d_*``/``soc_f_*`` kernels so the generic builder is
-    bit-for-bit compatible with them.
+    Built from the standard complex-basis matrices (L+ |m> = sqrt(l(l+1)-m(m+1)) |m+1>)
+    and QE's ``rot_ylm`` (Y_m = sum_n R[m, n] Y^real_n):  L^real = R^T L^complex R^*.
     """
-    if l == 0:
-        z = np.zeros((1, 1), dtype=complex)
-        return z, z, z
-    if l == 1:
-        Lx = np.array([[0, 0, 1j], [0, 0, 0], [-1j, 0, 0]], dtype=complex)
-        Ly = np.array([[0, -1j, 0], [1j, 0, 0], [0, 0, 0]], dtype=complex)
-        Lz = np.array([[0, 0, 0], [0, 0, -1j], [0, 1j, 0]], dtype=complex)
-        return Lx, Ly, Lz
-    if l == 2:
-        s3 = np.sqrt(3.0)
-        Lx = np.zeros((5, 5), dtype=complex)
-        Lx[0, 2] = 1j * s3
-        Lx[2, 0] = -1j * s3
-        Lx[1, 4] = 1j
-        Lx[4, 1] = -1j
-        Lx[2, 3] = -1j
-        Lx[3, 2] = 1j
-        Ly = np.zeros((5, 5), dtype=complex)
-        Ly[0, 1] = -1j * s3
-        Ly[1, 0] = 1j * s3
-        Ly[1, 3] = -1j
-        Ly[3, 1] = 1j
-        Ly[2, 4] = -1j
-        Ly[4, 2] = 1j
-        Lz = np.zeros((5, 5), dtype=complex)
-        Lz[1, 2] = -1j
-        Lz[2, 1] = 1j
-        Lz[3, 4] = -2j
-        Lz[4, 3] = 2j
-        return Lx, Ly, Lz
-    ########################## FROM wikipedia
-    # https://en.wikipedia.org/wiki/Table_of_spherical_harmonics#Real_spherical_harmonics
-    # l=3
-    # in the order Y_3,m m= [0,1,-1,2,-2,3,-3]
-    if l == 3:
-        s6, s10 = np.sqrt(6.0), np.sqrt(10.0)
+    from .do_j_to_lm import qe_rot_ylm
 
-        Lz = np.zeros((7, 7), dtype=complex)
-        Lz[1, 2], Lz[2, 1], Lz[3, 4], Lz[4, 3], Lz[5, 6], Lz[6, 5] = -1j, 1j, -2j, 2j, -3j, 3j
-
-        Lx = np.array(
-            [
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s6 * 1j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 - s6 * 1j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s6 / 2j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 - s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s6 / 2j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s6 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s6 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-            ],
-            dtype=complex,
+    if l not in (0, 1, 2, 3):
+        raise NotImplementedError(
+            'Generic SOC builder only supports l=0..3 (s/p/d/f). Got l=%d.' % l
         )
-
-        Ly = np.array(
-            [
-                [
-                    0.0 + 0.0j,
-                    0.0 - s6 * 1j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + s6 * 1j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s6 / 2j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s10 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 - s6 / 2j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s6 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-                [
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                    0.0 + s6 / 2j,
-                    0.0 + 0.0j,
-                    0.0 + 0.0j,
-                ],
-            ],
-            dtype=complex,
-        )
-
-        return Lx, Ly, Lz
+    ms = np.arange(-l, l + 1)
+    Lp = np.zeros((2 * l + 1, 2 * l + 1), dtype=complex)
+    for i, m in enumerate(ms[:-1]):
+        Lp[i + 1, i] = np.sqrt(l * (l + 1) - m * (m + 1))
+    Lc = ((Lp + Lp.conj().T) / 2, (Lp - Lp.conj().T) / 2j, np.diag(ms).astype(complex))
+    R = qe_rot_ylm(l)
+    return tuple(R.T @ L @ R.conj() for L in Lc)
 
 
 def _shell_soc_block(theta, phi, l):
@@ -236,7 +80,7 @@ def _shell_soc_block(theta, phi, l):
 
 
 def _placed_shell_block(theta: float, phi: float, l: int, start: int, norb: int) -> np.ndarray:
-    """L.S kernel of one shell (``_shell_soc_block``) placed in a ``(2*norb, 2*norb)`` atom matrix.
+    """Legacy-convention L.S kernel of one shell placed in a ``(2*norb, 2*norb)`` atom matrix.
 
     Parameters
     ----------
@@ -253,9 +97,19 @@ def _placed_shell_block(theta: float, phi: float, l: int, start: int, norb: int)
     -------
     np.ndarray, shape ``(2*norb, 2*norb)``, complex
         The kernel, block-ordered spinors (spin up ``0..norb-1``, spin down ``norb..2*norb-1``).
+
+    Notes
+    -----
+    The hardcoded ``soc_<l>_<token>`` kernels use real harmonics without the Condon-Shortley
+    sign, so the block is :func:`_shell_soc_block` (Condon-Shortley, QE convention) at
+    :math:`\phi + \pi`:
+
+    .. math::
+
+        H^{\rm legacy}(\theta, \phi) = H(\theta, \phi + \pi).
     """
     n = 2 * l + 1
-    block = _shell_soc_block(theta, phi, l)
+    block = _shell_soc_block(theta, phi + np.pi, l)
     HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
     up, dn = slice(start, start + n), slice(norb + start, norb + start + n)
     HR_soc[up, up], HR_soc[dn, dn] = block[:n, :n], block[n:, n:]
@@ -357,6 +211,19 @@ def build_generic_soc(theta, phi, shells_list, norb, active_shells=None):
 # ---------------------------------------------------------------------------
 
 
+# (shells, active-shell weights) of the layouts that had hardcoded kernels
+_LEGACY_LAYOUTS = {
+    's': ([0], [0.0]),
+    'ssp': ([0, 0, 1], [0.0, 0.0, 0.0]),
+    'sp': ([0, 1], [0.0, 1.0]),
+    'ps': ([1, 0], [1.0, 0.0]),
+    'spd': ([0, 1, 2], [0.0, 1.0, 1.0]),
+    'sspd': ([0, 0, 1, 2], [0.0, 0.0, 1.0, 1.0]),
+    'spds': ([0, 1, 2, 0], [0.0, 1.0, 1.0, 0.0]),
+    'ssppd': ([0, 0, 1, 1, 2], [0.0, 0.0, 0.0, 1.0, 1.0]),  # SOC on the valence (second) p only
+}
+
+
 def do_spin_orbit_H(data_controller):
     """Construct the tight-binding spin-orbit Hamiltonian in real space.
 
@@ -431,27 +298,15 @@ def do_spin_orbit_H(data_controller):
         HR_soc_p = np.zeros((2 * norb, 2 * norb), dtype=complex)
         HR_soc_d = np.zeros((2 * norb, 2 * norb), dtype=complex)
         HR_soc_f = np.zeros((2 * norb, 2 * norb), dtype=complex)
-        if orb_pseudo[n] == 's':
-            pass
-        if orb_pseudo[n] == 'sp':
-            HR_soc_p[:, :] = soc_p_sp(theta, phi, norb)
-        if orb_pseudo[n] == 'spd':
-            HR_soc_p[:, :] = soc_p_spd(theta, phi, norb)
-            HR_soc_d[:, :] = soc_d_spd(theta, phi, norb)
-        if orb_pseudo[n] == 'ps':
-            HR_soc_p[:, :] = soc_p_ps(theta, phi, norb)
-        if orb_pseudo[n] == 'sspd':
-            HR_soc_p[:, :] = soc_p_sspd(theta, phi, norb)
-            HR_soc_d[:, :] = soc_d_sspd(theta, phi, norb)
-        if orb_pseudo[n] == 'spds':
-            HR_soc_p[:, :] = soc_p_spds(theta, phi, norb)
-            HR_soc_d[:, :] = soc_d_spds(theta, phi, norb)
-        if orb_pseudo[n] == 'ssp':
-            pass
-        if orb_pseudo[n] == 'ssppd':
-            HR_soc_p[:, :] = soc_p_ssppd(theta, phi, norb)
-            HR_soc_d[:, :] = soc_d_ssppd(theta, phi, norb)
-        if orb_pseudo[n] == 'generic':
+
+        # every layout through the generic builder (QE convention); the masks reproduce
+        # the shells the legacy soc_<l>_<token> kernels acted on.
+        if orb_pseudo[n] in _LEGACY_LAYOUTS:
+            shells_for_atom, weights = _LEGACY_LAYOUTS[orb_pseudo[n]]
+            HR_soc_p[:, :], HR_soc_d[:, :], HR_soc_f[:, :] = build_generic_soc(
+                theta, phi, shells_for_atom, norb, active_shells=weights
+            )
+        elif orb_pseudo[n] == 'generic':
             shells_for_atom = arry['shells'][arry['atoms'][n]]
             sw_map = arry.get('soc_shell_weights')
             weights = sw_map.get(arry['atoms'][n]) if sw_map else None

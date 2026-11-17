@@ -1,6 +1,12 @@
 """Parity tests: build_generic_soc must match the hardcoded soc_<l>_<token>
-kernels bit-for-bit on the layouts they support, and remain Hermitian on
-arbitrary shells lists (e.g. extended AE basis)."""
+kernels on the layouts they support, and remain Hermitian on arbitrary shells
+lists (e.g. extended AE basis).
+
+The hardcoded kernels were written for real harmonics without the
+Condon-Shortley sign (Lx, Ly of opposite sign to the QE / PAOFLOW basis); for
+those kernels kernel_legacy(theta, phi + pi) == kernel(theta, phi), which is
+what is compared.  The physics of the convention itself is tested in
+test_soc_conventions.py."""
 
 import numpy as np
 import pytest
@@ -26,7 +32,7 @@ ANGLES = [(0.0, 0.0), (0.7, 1.1), (np.pi / 3, np.pi / 5), (np.pi / 2, 0.0)]
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_sp(theta, phi):
     norb = 4
-    HR_p_ref = soc_p_sp(theta, phi, norb)
+    HR_p_ref = soc_p_sp(theta, phi + np.pi, norb)
     HR_p, HR_d, _ = build_generic_soc(theta, phi, [0, 1], norb)
     assert np.allclose(HR_p, HR_p_ref)
     assert np.allclose(HR_d, 0)
@@ -35,7 +41,7 @@ def test_generic_matches_sp(theta, phi):
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_spd_p(theta, phi):
     norb = 9
-    HR_p_ref = soc_p_spd(theta, phi, norb)
+    HR_p_ref = soc_p_spd(theta, phi + np.pi, norb)
     HR_p, _, _ = build_generic_soc(theta, phi, [0, 1, 2], norb)
     assert np.allclose(HR_p, HR_p_ref)
 
@@ -43,7 +49,7 @@ def test_generic_matches_spd_p(theta, phi):
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_sspd_p(theta, phi):
     norb = 10
-    HR_p_ref = soc_p_sspd(theta, phi, norb)
+    HR_p_ref = soc_p_sspd(theta, phi + np.pi, norb)
     HR_p, _, _ = build_generic_soc(theta, phi, [0, 0, 1, 2], norb)
     assert np.allclose(HR_p, HR_p_ref)
 
@@ -51,7 +57,7 @@ def test_generic_matches_sspd_p(theta, phi):
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_spds_p(theta, phi):
     norb = 10
-    HR_p_ref = soc_p_spds(theta, phi, norb)
+    HR_p_ref = soc_p_spds(theta, phi + np.pi, norb)
     HR_p, _, _ = build_generic_soc(theta, phi, [0, 1, 2, 0], norb)
     assert np.allclose(HR_p, HR_p_ref)
 
@@ -65,7 +71,7 @@ def test_generic_matches_ssppd_p(theta, phi):
     pass an explicit ``active_shells`` to match the hardcoded
     convention."""
     norb = 13
-    HR_p_ref = soc_p_ssppd(theta, phi, norb)
+    HR_p_ref = soc_p_ssppd(theta, phi + np.pi, norb)
     active = [False, False, False, True, False]  # only second p (l=1)
     HR_p, _, _ = build_generic_soc(theta, phi, [0, 0, 1, 1, 2], norb, active_shells=active)
     assert np.allclose(HR_p, HR_p_ref)
@@ -109,7 +115,7 @@ def test_generic_matches_spds_d(theta, phi):
     """spds d-block: generic must match soc_d_spds (which is the
     Hermitian-clean version derived in this session)."""
     norb = 10
-    HR_d_ref = soc_d_spds(theta, phi, norb)
+    HR_d_ref = soc_d_spds(theta, phi + np.pi, norb)
     _, HR_d, _ = build_generic_soc(theta, phi, [0, 1, 2, 0], norb)
     assert np.allclose(HR_d, HR_d_ref)
 
@@ -117,7 +123,7 @@ def test_generic_matches_spds_d(theta, phi):
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_sspd_d(theta, phi):
     norb = 10
-    HR_d_ref = soc_d_sspd(theta, phi, norb)
+    HR_d_ref = soc_d_sspd(theta, phi + np.pi, norb)
     _, HR_d, _ = build_generic_soc(theta, phi, [0, 0, 1, 2], norb)
     # soc_d_sspd has the same missing [.,.] Hermitian fill as soc_d_spd;
     # the generic builder produces the Hermitian-clean version, so compare
@@ -129,7 +135,7 @@ def test_generic_matches_sspd_d(theta, phi):
 @pytest.mark.parametrize('theta,phi', ANGLES)
 def test_generic_matches_ssppd_d(theta, phi):
     norb = 13
-    HR_d_ref = soc_d_ssppd(theta, phi, norb)
+    HR_d_ref = soc_d_ssppd(theta, phi + np.pi, norb)
     _, HR_d, _ = build_generic_soc(theta, phi, [0, 0, 1, 1, 2], norb)
     mask = HR_d_ref != 0
     assert np.allclose(HR_d[mask], HR_d_ref[mask])

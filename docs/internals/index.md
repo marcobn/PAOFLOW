@@ -101,6 +101,7 @@ agentic-arpes
 agentic-nlo
 agentic-sscha
 agentic-campaign
+soc-conventions
 sk-edtb
 band-unfolding
 cli-generators

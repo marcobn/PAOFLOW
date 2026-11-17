@@ -2352,7 +2352,7 @@ class PAOFLOW:
 
         'HRs' and 'Hks' are transformed in place and the per-orbital 'basis' is
         rebuilt for the lm basis. Call after 'pao_hamiltonian' and before
-        'bands'. Only s, p, d shells are implemented.
+        'bands'. Shells s, p, d, f are implemented (QE atomic_wfc_so convention).
 
         Arguments:
             shells (list of int): Flat shell list (0=s, 1=p, 2=d) in the
