@@ -90,3 +90,37 @@ def test_compute_lead_surface_green_function_direction(monkeypatch):
     np.testing.assert_allclose(g_right, [[1.0]])
     np.testing.assert_allclose(g_left, [[-1.0]])
     assert niter == 7
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('identical, lead_value, niter_R', [(True, 1.0, 4), (False, 5.0, 0)])
+def test_build_self_energies_surface_skips_right_lead(monkeypatch, identical, lead_value, niter_R):
+    """Surface mode runs one transfer iteration, on the lead the left surface comes from."""
+    calls = {'transfer': [], 'green': []}
+
+    def fake_transfer(**kwargs):
+        calls['transfer'].append(kwargs['h_eff'][0, 0])
+        return np.array([[2.0]]), np.array([[3.0]]), 4
+
+    def fake_green(**kwargs):
+        calls['green'].append(kwargs['igreen'])
+        return np.array([[9.0]])
+
+    monkeypatch.setattr(lse_module, 'compute_surface_transfer_matrices', fake_transfer)
+    monkeypatch.setattr(lse_module, 'compute_surface_green_function', fake_green)
+
+    sigma_R, sigma_L, got_R, got_L = lse_module.build_self_energies_from_blocks(
+        blc_00R=_make_block(1.0),
+        blc_01R=_make_block(1.0),
+        blc_00L=_make_block(5.0),
+        blc_01L=_make_block(5.0),
+        blc_CR=_make_block(2.0),
+        blc_LC=_make_block(3.0),
+        leads_are_identical=identical,
+        surface=True,
+    )
+
+    assert calls == {'transfer': [lead_value], 'green': [-1]}
+    np.testing.assert_allclose(sigma_L, [[81.0]])
+    np.testing.assert_allclose(sigma_R, [[0.0]])
+    assert (got_R, got_L) == (niter_R, 4)

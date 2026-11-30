@@ -61,8 +61,8 @@ def compute_kpoint_self_energies(
     nfailx : int
         Maximum number of allowed convergence failures.
     surface : bool
-        Surface-mode flag (unused here; retained for signature symmetry with
-        :func:`compute_kpoint_green`).
+        Surface mode: only the left self-energy enters the surface Green's
+        function, so the right lead is skipped and ``sigma_R`` is zero.
 
     Returns
     -------
@@ -108,6 +108,7 @@ def compute_kpoint_self_energies(
         fail_counter=None,
         fail_limit=nfailx,
         verbose=False,
+        surface=surface,
     )
 
     niter_sum = niter_R + (niter_L if not leads_are_identical else 0)
