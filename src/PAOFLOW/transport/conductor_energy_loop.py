@@ -187,6 +187,7 @@ def compute_kpoint_conductor_quantities(
         transfer_thr=data.iteration.transfer_thr,
         nfailx=data.iteration.nfailx,
         surface=data.advanced.surface,
+        surface_termination=data.surface_bands.termination,
     )
 
     gC = compute_kpoint_green(
@@ -195,6 +196,7 @@ def compute_kpoint_conductor_quantities(
         sigma_R=sigma_R,
         delta=delta,
         surface=data.advanced.surface,
+        surface_termination=data.surface_bands.termination,
     )
 
     return gC, sigma_L, sigma_R, niter_sum

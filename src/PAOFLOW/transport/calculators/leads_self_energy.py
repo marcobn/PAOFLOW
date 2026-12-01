@@ -21,6 +21,7 @@ def build_self_energies_from_blocks(
     fail_limit: int = 10,
     verbose: bool = False,
     surface: bool = False,
+    surface_termination: str = 'top',
 ) -> tuple[np.ndarray, np.ndarray, int, int]:
     """
     Construct lead self-energies Σ_R and Σ_L using Green's function recursion.
@@ -57,6 +58,10 @@ def build_self_energies_from_blocks(
         Surface mode: only Σ_L enters the Green's function, so the right lead
         is not computed and `sigma_R` is returned as zeros with `niter_R = 0`
         (unless the leads are identical and share the one iteration).
+    `surface_termination` : {'top', 'bottom'}
+        Surface mode only. 'top' keeps Σ_L (free face at the right end of the
+        conductor); 'bottom' keeps Σ_R instead (free face at the left end) and
+        returns `sigma_L` as zeros.
 
     Returns
     -------
@@ -80,9 +85,11 @@ def build_self_energies_from_blocks(
     but the surface Green's function must still be computed with `igreen=-1` for Σ_L.
     """
     if surface:
+        bottom = surface_termination == 'bottom'
         # identical leads take the left surface from the right-lead blocks, as below
-        lead_00, lead_01 = (blc_00R, blc_01R) if leads_are_identical else (blc_00L, blc_01L)
-        tot, tott, niter_L = compute_surface_transfer_matrices(
+        use_right_lead = bottom or leads_are_identical
+        lead_00, lead_01 = (blc_00R, blc_01R) if use_right_lead else (blc_00L, blc_01L)
+        tot, tott, niter = compute_surface_transfer_matrices(
             h_eff=lead_00.aux,
             s_eff=lead_00.S,
             t_coupling=lead_01.aux,
@@ -93,18 +100,21 @@ def build_self_energies_from_blocks(
             fail_limit=fail_limit,
             verbose=verbose,
         )
-        gL = compute_surface_green_function(
+        lead_green = compute_surface_green_function(
             h_eff=lead_00.aux,
             s_eff=lead_00.S,
             t_coupling=lead_01.aux,
             transfer_matrix=tot,
             transfer_matrix_conj=tott,
-            igreen=-1,
+            igreen=1 if bottom else -1,
             delta=delta,
         )
-        sigma_L = blc_LC.aux.conj().T @ gL @ blc_LC.aux
-        niter_R = niter_L if leads_are_identical else 0
-        return np.zeros_like(sigma_L), sigma_L, niter_R, niter_L
+        niter_other = niter if leads_are_identical else 0
+        if bottom:
+            sigma_R = blc_CR.aux @ lead_green @ blc_CR.aux.conj().T
+            return sigma_R, np.zeros_like(sigma_R), niter, niter_other
+        sigma_L = blc_LC.aux.conj().T @ lead_green @ blc_LC.aux
+        return np.zeros_like(sigma_L), sigma_L, niter_other, niter
 
     tot, tott, niter_R = compute_surface_transfer_matrices(
         h_eff=blc_00R.aux,

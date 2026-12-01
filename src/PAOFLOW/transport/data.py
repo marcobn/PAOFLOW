@@ -94,6 +94,7 @@ _SURFACE_BANDS_FIELDS: frozenset[str] = frozenset(
         'surface_ibrav',
         'surface_dk',
         'surface_nk_path',
+        'surface_termination',
     }
 )
 _TOP_LEVEL_FIELDS: frozenset[str] = frozenset(
@@ -217,6 +218,9 @@ class SurfaceBandSettings:
         k-point spacing along the path. Ignored when ``nk_path`` is set.
     nk_path : int or None
         Target number of k-points on the path.
+    termination : {'top', 'bottom'}
+        Face of the conductor left free: ``'top'`` (bulk on the left, right
+        self-energy dropped) or ``'bottom'`` (bulk on the right).
     """
 
     enabled: bool = False
@@ -225,6 +229,7 @@ class SurfaceBandSettings:
     ibrav: int | None = None
     dk: float = 0.01
     nk_path: int | None = None
+    termination: str = 'top'
 
 
 @dataclass
@@ -344,6 +349,7 @@ def build_conductor_data(**kwargs: Any) -> ConductorData:
         ibrav=surface_raw.get('surface_ibrav'),
         dk=surface_raw.get('surface_dk', 0.01),
         nk_path=surface_raw.get('surface_nk_path'),
+        termination=surface_raw.get('surface_termination', 'top'),
     )
 
     top_level = extract(_TOP_LEVEL_FIELDS)
