@@ -74,6 +74,13 @@ _TO_DENSE = (
 
 _PHONON = 'it drives finite-displacement DFT runs and their force constants, not H(R); ' + _TO_DENSE
 
+_FAT_BANDS = (
+    'it gathers on rank 0 the eigenvectors v_k that bands() stores for every path point and sums '
+    '|<mu|n,k>|^2 over the selected orbitals; the sparse path pass keeps no v_k '
+    '(site_projected_bands streams its weights per point instead, which is not written for the '
+    'orbital selections); ' + _TO_DENSE
+)
+
 DENSE_ONLY_REASONS = {
     'coupled_optical_response': (
         'it builds the periodic parts of the Bloch functions from the PAO basis on the FFT grid '
@@ -152,6 +159,37 @@ DENSE_ONLY_REASONS = {
     'quasi_harmonic': 'it is built on the phonon workflow (DFT force constants); ' + _TO_DENSE,
     'electron_phonon': (
         'it combines the phonon workflow with the dense deformation potentials of HRs; ' + _TO_DENSE
+    ),
+    'greens': (
+        'it solves (E + i eta - H(k))^-1 as dense (nawf, nawf) blocks for every k-point of the '
+        'stored dense Hksp and keeps the dense G_loc (and G_k) per energy; ' + _TO_DENSE
+    ),
+    'orbital_projected_bands': _FAT_BANDS,
+    'character_projected_bands': _FAT_BANDS,
+    'species_orbital_projected_bands': _FAT_BANDS,
+    'hoti_characterize': (
+        'it rotates the dense HRs into the lm basis and diagonalizes H(k) over all PAO bands at '
+        'the C_n-invariant momenta to count the rotation eigenvalues of the nelec occupied '
+        'states; ' + _TO_DENSE
+    ),
+    'orbital_chern_number': (
+        'it rotates the dense HRs into the lm basis and diagonalizes H(k) over all PAO bands on '
+        'an nk x nk mesh to project L_z onto the nelec occupied states; ' + _TO_DENSE
+    ),
+    'spin_chern_number': (
+        'it rotates the dense HRs into the lm basis and diagonalizes H(k) over all PAO bands on '
+        'an nk x nk mesh to project S_z onto the nelec occupied states; ' + _TO_DENSE
+    ),
+    'remove_semicore': (
+        'it Fourier transforms the dense HRs to H(k) on the whole grid, projects it onto the '
+        'valence orbitals and shrinks nawf and every per-orbital array (basis, Sj, Lj, naw, '
+        'shells), while the bond list and its orbital map are built for the full basis; '
+        + _TO_DENSE
+    ),
+    'supercell_Hamiltonian': (
+        'it builds the dense HRs of the supercell on rank 0 ((N nawf)^2 per stored vector, and a '
+        'dense Dnm of 3 (N nawf)^2 floats), which a sparse run never forms; for 2^n repetitions '
+        'doubling_Hamiltonian() doubles the bond list instead, otherwise ' + _TO_DENSE
     ),
 }
 """Why each dense-only method has no sparse counterpart, and the way out."""
