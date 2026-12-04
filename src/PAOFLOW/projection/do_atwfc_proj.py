@@ -1,6 +1,6 @@
 import os
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import scipy.fft as FFT
@@ -9,6 +9,9 @@ import scipy.interpolate
 import scipy.special
 from mpi4py import MPI
 from scipy.io import FortranFile
+
+if TYPE_CHECKING:
+    from ..DataController import DataController
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
@@ -1720,7 +1723,7 @@ def calc_gkspace(data_controller, ik, gamma_only=False):
 
 ## Added functions for VASP interface - ZH
 # Credit to Qijing Zheng, https://github.com/QijingZheng/VaspBandUnfolding
-def read_WAVECAR_header(data_controller):
+def read_WAVECAR_header(data_controller: 'DataController') -> None:
     """Read and validate the VASP WAVECAR file header.
 
     Parameters
@@ -1742,6 +1745,10 @@ def read_WAVECAR_header(data_controller):
 
         - ``nplws`` : np.ndarray, shape ``(nkpts,)`` — number of plane waves
           per k-point.
+        - ``a_vectors_wavecar`` : np.ndarray, shape ``(3, 3)`` — lattice vectors
+          of the WAVECAR header (Bohr, full precision).
+        - ``kred_wavecar`` : np.ndarray, shape ``(nkpts, 3)`` — reduced k-points
+          of the WAVECAR records (full precision).
     """
     arry, attr = data_controller.data_dicts()
     if 'nplws' in arry and 'ngrid' in arry and 'recl' in attr and 'wfc_prec' in attr:
@@ -1788,6 +1795,7 @@ def read_WAVECAR_header(data_controller):
     arry['ngrid'] = ngrid
 
     nplws = np.zeros(nkpnts, dtype=int)
+    kred_wavecar = np.zeros((nkpnts, 3), dtype=float)
 
     for ispin in range(nspin):
         for ik in range(nkpnts):
@@ -1796,8 +1804,13 @@ def read_WAVECAR_header(data_controller):
             dump = np.fromfile(wfcfile, dtype=np.float64, count=4 + 3 * nbnds)
             if ispin == 0:
                 nplws[ik] = int(dump[0])
+                kred_wavecar[ik] = dump[1:4]
 
     arry['nplws'] = nplws
+    # Full-precision lattice (Bohr) and reduced k-points of the WAVECAR header: vasprun.xml prints
+    # both to 8 digits, which can move a G-vector lying within ~1e-4 eV of ENCUT across the cutoff.
+    arry['a_vectors_wavecar'] = Acell
+    arry['kred_wavecar'] = kred_wavecar
 
 
 def readBandCoeff(data_controller, ispin=0, ikpt=0, iband=0):
@@ -1914,7 +1927,7 @@ def read_dft_wfc(data_controller, ik, ispin, orthonormalize=True):
     return read_QE_wfc(data_controller, ik, ispin, orthonormalize=orthonormalize)
 
 
-def calc_gvec_VASP(data_controller, ikpt=0):
+def calc_gvec_VASP(data_controller: 'DataController', ikpt: int = 0) -> np.ndarray:
     """Compute the G-vector set for a VASP k-point satisfying the energy cutoff.
 
     Parameters
@@ -1923,6 +1936,8 @@ def calc_gvec_VASP(data_controller, ikpt=0):
         Object providing ``data_arrays`` and ``data_attributes``.
         Required attributes: ``ecutwfc``, ``dftSO``.
         Required arrays: ``kpnts``, ``nplws``, ``b_vectors``, ``ngrid``.
+        Optional arrays: ``a_vectors_wavecar``, ``kred_wavecar``
+        (from :func:`read_WAVECAR_header`).
     ikpt : int, optional
         Zero-based k-point index (default ``0``).
 
@@ -1936,6 +1951,14 @@ def calc_gvec_VASP(data_controller, ikpt=0):
     ------
     ValueError
         If the number of computed G-vectors does not match ``nplws[ikpt]``.
+
+    Notes
+    -----
+    ``vasprun.xml`` prints the lattice and the k-points to 8 digits, which can move a
+    G-vector lying within about :math:`10^{-4}` eV of ENCUT across the cutoff. When the
+    count does not match the WAVECAR, the selection is redone with the full-precision
+    lattice and k-point of the WAVECAR header (what VASP used); the G ordering of the
+    FFT grid is unchanged.
     """
     arry, attr = data_controller.data_dicts()
     kvec = arry['kpnts'][ikpt]
@@ -1956,6 +1979,16 @@ def calc_gvec_VASP(data_controller, ikpt=0):
     kenergy = (2 * np.pi * np.linalg.norm(np.dot(kgrid, arry['b_vectors']) + kvec, axis=1)) ** 2
     # find Gvectors where (G + k)**2 / 2 < ENCUT
     Gvec = kgrid[np.where(kenergy < attr['ecutwfc'])[0]]
+
+    # plane waves per spinor component (a noncollinear WAVECAR counts both)
+    nplw_expected = nplw // 2 if attr['dftSO'] else nplw
+    if Gvec.shape[0] != nplw_expected and 'a_vectors_wavecar' in arry:
+        # Count off by G-vectors at the cutoff: redo the selection with the full-precision
+        # lattice and k-point of the WAVECAR (what VASP used); the G ordering is unchanged.
+        bw = np.linalg.inv(arry['a_vectors_wavecar']).T
+        kw = arry['kred_wavecar'][ikpt] @ bw
+        kenergy = (2 * np.pi * np.linalg.norm(np.dot(kgrid, bw) + kw, axis=1)) ** 2
+        Gvec = kgrid[np.where(kenergy < attr['ecutwfc'])[0]]
 
     # Check if the calculated number of planewaves and the one recorded in the
     # WAVECAR are equal
