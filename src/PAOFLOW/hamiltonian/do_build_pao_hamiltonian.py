@@ -6,6 +6,32 @@ rank = comm.Get_rank()
 size = comm.Get_size()
 
 
+def select_bands(eigs, proj_k, bnd, eta, pthr_local):
+    """Bands that enter the PAO Hamiltonian at one k-point and spin.
+
+    Parameters
+    ----------
+    eigs : np.ndarray, shape ``(nbnds,)``
+        DFT eigenvalues of the k-point and spin (eV).
+    proj_k : np.ndarray, shape ``(nbnds,)``
+        Local projectability of each band, :math:`\\sum_i |\\langle\\tilde\\phi_i|\\psi_n\\rangle|^2`.
+    bnd : int
+        Number of bands considered (``attr['bnd']``).
+    eta : float
+        Energy shift (``attr['shift']``): bands above it are excluded.
+    pthr_local : float
+        Per-k projectability threshold.
+
+    Returns
+    -------
+    list of int
+        Indices ``n < bnd`` with ``eigs[n] <= eta`` and ``proj_k[n] > pthr_local``. Shared by
+        :func:`build_Hks` and the PAW spin-orbit operator
+        (:mod:`PAOFLOW.hamiltonian.paw_spin_orbit`), which must use the same bands.
+    """
+    return [n for n in range(bnd) if eigs[n] <= eta and proj_k[n] > pthr_local]
+
+
 ### Reformat
 def build_Hks(data_controller):
     """Construct the PAO Hamiltonian :math:`H(\\mathbf{k})` from projected DFT eigenstates.
@@ -94,7 +120,7 @@ def build_Hks(data_controller):
             # Select bands that (i) are below the energy shift and
             # (ii) have a sizable local projectability.  Bands failing the
             # local projectability test are dropped at this k-point only.
-            sel = [n for n in range(bnd) if my_eigs[n] <= eta and proj_k[n] > pthr_local]
+            sel = select_bands(my_eigs, proj_k, bnd, eta, pthr_local)
             bnd_ik = len(sel)
             if bnd_ik == 0:
                 print('No Eigenvalues in the selected energy range')
