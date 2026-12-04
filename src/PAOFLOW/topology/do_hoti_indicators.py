@@ -53,16 +53,16 @@ from os.path import join
 
 import numpy as np
 
-from .do_mirror_chern import (_orbital, _spin, _atom_index, fractional_coords, read_hr)
+from .do_mirror_chern import _orbital, _atom_index, fractional_coords, read_hr
 
 # 120 deg (C3) and 60 deg (C6) in the hexagonal direct basis a1=x, a2=(-1/2, sqrt3/2);
 # 90 deg (C4) in the square basis.  All satisfy R_cart a_i = a_j (M acts on frac coords).
 _M = {
-    ("hex", 6): np.array([[1, -1], [1, 0]]),
-    ("hex", 3): np.array([[0, -1], [1, -1]]),
-    ("hex", 2): np.array([[-1, 0], [0, -1]]),
-    ("sq", 4): np.array([[0, -1], [1, 0]]),
-    ("sq", 2): np.array([[-1, 0], [0, -1]]),
+    ('hex', 6): np.array([[1, -1], [1, 0]]),
+    ('hex', 3): np.array([[0, -1], [1, -1]]),
+    ('hex', 2): np.array([[-1, 0], [0, -1]]),
+    ('sq', 4): np.array([[0, -1], [1, 0]]),
+    ('sq', 2): np.array([[-1, 0], [0, -1]]),
 }
 
 
@@ -78,16 +78,20 @@ def _orbital_block(orb_names, theta):
     i = 0
     while i < k:
         nm = orb_names[i]
-        if nm in ("s", "pz", "dz2"):
-            O[i, i] = 1.0; i += 1
-        elif nm == "px":
-            O[i:i+2, i:i+2] = _rot2(theta); i += 2
-        elif nm == "dzx":
-            O[i:i+2, i:i+2] = _rot2(theta); i += 2
-        elif nm == "dx2-y2":
-            O[i:i+2, i:i+2] = _rot2(2*theta); i += 2
+        if nm in ('s', 'pz', 'dz2'):
+            O[i, i] = 1.0
+            i += 1
+        elif nm == 'px':
+            O[i : i + 2, i : i + 2] = _rot2(theta)
+            i += 2
+        elif nm == 'dzx':
+            O[i : i + 2, i : i + 2] = _rot2(theta)
+            i += 2
+        elif nm == 'dx2-y2':
+            O[i : i + 2, i : i + 2] = _rot2(2 * theta)
+            i += 2
         else:
-            raise ValueError("unexpected orbital %r" % nm)
+            raise ValueError('unexpected orbital %r' % nm)
     return O
 
 
@@ -119,7 +123,7 @@ def rotation_map(frac, species, Mfrac, symprec=1e-2, t=None):
                 continue
             d = np.zeros(3)
             d[:2] = img - frac[b, :2]
-            d[2] = frac[a, 2] - frac[b, 2]        # rotation keeps z
+            d[2] = frac[a, 2] - frac[b, 2]  # rotation keeps z
             d -= np.round(d)
             if np.max(np.abs(d)) < symprec:
                 perm[a] = b
@@ -139,10 +143,10 @@ def rotation_axes(frac, species, Mfrac, symprec=1e-2):
     centres.  Returns ([], None) if the rotation is not a symmetry at all.
     """
     IM = np.eye(2) - np.asarray(Mfrac, float)
-    nax = int(round(abs(np.linalg.det(IM))))          # number of distinct axes
+    nax = int(round(abs(np.linalg.det(IM))))  # number of distinct axes
     IMi = np.linalg.inv(IM)
     t0 = perm = None
-    for b0 in range(len(frac)):                       # t is fixed by the image of atom 0
+    for b0 in range(len(frac)):  # t is fixed by the image of atom 0
         if species[b0] != species[0] or abs(frac[b0, 2] - frac[0, 2]) > symprec:
             continue
         t = frac[b0, :2] - Mfrac @ frac[0, :2]
@@ -156,7 +160,7 @@ def rotation_axes(frac, species, Mfrac, symprec=1e-2):
     for r1 in range(-nax, nax + 1):
         for r2 in range(-nax, nax + 1):
             c = IMi @ (t0 + np.array([r1, r2], float))
-            c = c - np.floor(c + 1e-6)                # representative in [0, 1)
+            c = c - np.floor(c + 1e-6)  # representative in [0, 1)
             if not any(np.max(np.abs((c - o + 0.5) % 1.0 - 0.5)) < 1e-4 for o in cs):
                 cs.append(c)
     cs.sort(key=lambda v: (round(v[0], 6), round(v[1], 6)))
@@ -170,26 +174,33 @@ def _axis_label(c, frac, species, symprec=1e-2):
         d -= np.round(d)
         if np.max(np.abs(d)) < symprec:
             return str(species[a])
-    return "empty"
+    return 'empty'
 
 
 def rotation_operator(m, kf, names, atom_of, frac, perm, Mrec, spinful=True):
     """C_m rotation operator at momentum kf.  spinful=True -> lm [up|down] basis
     with the spin-1/2 rotation e^{-/+ i theta/2}; spinful=False -> orbital-only
     (scalar-relativistic run, single orbital block)."""
-    theta = 2*np.pi/m
+    theta = 2 * np.pi / m
     norb = len(names)
     O = _build_Ofull(names, atom_of, perm, theta)
     Mk = Mrec @ np.asarray(kf, float)
     # phase per column j (atom a): exp(2 pi i [ (Mrec k).f_b - k.f_a ]), b = perm[a]
-    ph = np.array([np.exp(2j*np.pi*(Mk @ frac[perm[atom_of[j]], :2]
-                                    - np.asarray(kf) @ frac[atom_of[j], :2]))
-                   for j in range(norb)])
+    ph = np.array(
+        [
+            np.exp(
+                2j
+                * np.pi
+                * (Mk @ frac[perm[atom_of[j]], :2] - np.asarray(kf) @ frac[atom_of[j], :2])
+            )
+            for j in range(norb)
+        ]
+    )
     D = O * ph[None, :]
     if not spinful:
-        return D                                    # orbital only, norb x norb
-    su, sd = np.exp(-1j*theta/2), np.exp(+1j*theta/2)
-    C = np.zeros((2*norb, 2*norb), complex)
+        return D  # orbital only, norb x norb
+    su, sd = np.exp(-1j * theta / 2), np.exp(+1j * theta / 2)
+    C = np.zeros((2 * norb, 2 * norb), complex)
     C[:norb, :norb] = su * D
     C[norb:, norb:] = sd * D
     return C
@@ -198,7 +209,7 @@ def rotation_operator(m, kf, names, atom_of, frac, perm, Mrec, spinful=True):
 def _Hk(H, R_list, kf, nawf):
     M = np.zeros((nawf, nawf), complex)
     for R in R_list:
-        M += np.exp(2j*np.pi*(kf[0]*R[0] + kf[1]*R[1])) * H[R]
+        M += np.exp(2j * np.pi * (kf[0] * R[0] + kf[1] * R[1])) * H[R]
     return M
 
 
@@ -215,15 +226,15 @@ def _count(eigs, m, spinful=True):
     (factor the global phase e^{i pi/m}); spinful=False: roots of +1 directly, so
     the p-labels are canonical (no gauge freedom -> certified)."""
     if spinful:
-        allowed = [np.exp(1j*np.pi*(2*j+1)/m) for j in range(m)]    # m-th roots of -1
+        allowed = [np.exp(1j * np.pi * (2 * j + 1) / m) for j in range(m)]  # m-th roots of -1
     else:
-        allowed = [np.exp(2j*np.pi*j/m) for j in range(m)]          # m-th roots of +1
-    label = [((j) % m) + 1 for j in range(m)]                       # -> p=j+1
-    mult = {p: 0 for p in range(1, m+1)}
+        allowed = [np.exp(2j * np.pi * j / m) for j in range(m)]  # m-th roots of +1
+    label = [((j) % m) + 1 for j in range(m)]  # -> p=j+1
+    mult = {p: 0 for p in range(1, m + 1)}
     dev = 0.0
     for e in eigs:
-        k = int(np.argmin([abs(e-a) for a in allowed]))
-        dev = max(dev, abs(e-allowed[k]))
+        k = int(np.argmin([abs(e - a) for a in allowed]))
+        dev = max(dev, abs(e - allowed[k]))
         mult[label[k]] += 1
     return mult, dev
 
@@ -231,8 +242,18 @@ def _count(eigs, m, spinful=True):
 # --------------------------------------------------------------------------- #
 #  Inversion (parity) Z4 indicator -- for centrosymmetric materials (e.g. 1T)
 # --------------------------------------------------------------------------- #
-_PARITY = {"s": 1, "pz": -1, "px": -1, "py": -1,                   # (-1)^l
-           "dz2": 1, "dzx": 1, "dzy": 1, "dyz": 1, "dx2-y2": 1, "dxy": 1}
+_PARITY = {
+    's': 1,
+    'pz': -1,
+    'px': -1,
+    'py': -1,  # (-1)^l
+    'dz2': 1,
+    'dzx': 1,
+    'dzy': 1,
+    'dyz': 1,
+    'dx2-y2': 1,
+    'dxy': 1,
+}
 
 
 def inversion_map(frac, species, symprec=1e-2):
@@ -249,20 +270,24 @@ def inversion_map(frac, species, symprec=1e-2):
     for b0 in range(n):
         if species[b0] != species[0]:
             continue
-        t0 = frac[0] + frac[b0]                                   # 2 * inversion center
-        t0 = t0 - np.round(t0)                                    # representative ~ 0
-        perm = -np.ones(n, dtype=int); ok = True
+        t0 = frac[0] + frac[b0]  # 2 * inversion center
+        t0 = t0 - np.round(t0)  # representative ~ 0
+        perm = -np.ones(n, dtype=int)
+        ok = True
         for a in range(n):
             img = -frac[a] + t0
             hit = -1
             for b in range(n):
                 if species[b] != species[a]:
                     continue
-                d = img - frac[b]; d -= np.round(d)
+                d = img - frac[b]
+                d -= np.round(d)
                 if np.max(np.abs(d)) < symprec:
-                    hit = b; break
+                    hit = b
+                    break
             if hit < 0:
-                ok = False; break
+                ok = False
+                break
             perm[a] = hit
         if ok:
             return perm, t0
@@ -289,12 +314,12 @@ def parity_operator(kf, names, atom_of, frac, perm, spinful=True, t0=None):
     D = np.zeros((norb, norb), complex)
     for a in atoms:
         cols, rows = cols_of[a], cols_of[perm[a]]
-        ph = np.exp(2j*np.pi*(kf @ t0 - kf @ frac[perm[a], :2] - kf @ frac[a, :2]))
+        ph = np.exp(2j * np.pi * (kf @ t0 - kf @ frac[perm[a], :2] - kf @ frac[a, :2]))
         for ii, c in enumerate(cols):
-            D[rows[ii], c] = par[c] * ph                           # same species -> aligned order
+            D[rows[ii], c] = par[c] * ph  # same species -> aligned order
     if not spinful:
         return D
-    P = np.zeros((2*norb, 2*norb), complex)
+    P = np.zeros((2 * norb, 2 * norb), complex)
     P[:norb, :norb] = D
     P[norb:, norb:] = D
     return P
@@ -305,15 +330,20 @@ def _z4_at(H, R_list, nawf, nocc, names, atom_of, frac, perm, spinful, t0):
     trims = [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [0.5, 0.5]]
     bw = max(np.abs(H[R]).max() for R in R_list)
     fac = 0.25 if spinful else 0.5
-    s = 0; par = {}; res = 0.0
+    s = 0
+    par = {}
+    res = 0.0
     for kf in trims:
         P = parity_operator(kf, names, atom_of, frac, perm, spinful, t0)
         Hm = _Hk(H, R_list, kf, nawf)
         res = max(res, np.abs(Hm @ P - P @ Hm).max() / bw)
-        w, V = np.linalg.eigh(Hm); Vo = V[:, :nocc]
+        w, V = np.linalg.eigh(Hm)
+        Vo = V[:, :nocc]
         pe = np.real(np.linalg.eigvals(Vo.conj().T @ P @ Vo))
-        npos = int(np.sum(pe > 1e-6)); nneg = int(np.sum(pe < -1e-6))
-        s += (nneg - npos); par["%.1f,%.1f" % (kf[0], kf[1])] = (npos, nneg)
+        npos = int(np.sum(pe > 1e-6))
+        nneg = int(np.sum(pe < -1e-6))
+        s += nneg - npos
+        par['%.1f,%.1f' % (kf[0], kf[1])] = (npos, nneg)
     return int(round(fac * s)) % 4, par, float(res)
 
 
@@ -333,12 +363,17 @@ def _z4_indicator(H, R_list, nawf, nocc, names, atom_of, frac, perm, spinful, t0
     Returns (best, all) with best = {centre, z4, parities, residual}."""
     t0 = np.asarray(t0, float)
     out = []
-    for R in ([0., 0.], [1., 0.], [0., 1.], [1., 1.]):
+    for R in ([0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]):
         tt = t0[:2] + np.asarray(R)
-        z4, par, res = _z4_at(H, R_list, nawf, nocc, names, atom_of, frac, perm,
-                              spinful, tt)
-        out.append({"centre": [float(tt[0]/2), float(tt[1]/2)], "z4": int(z4),
-                    "parities": par, "residual": res})
+        z4, par, res = _z4_at(H, R_list, nawf, nocc, names, atom_of, frac, perm, spinful, tt)
+        out.append(
+            {
+                'centre': [float(tt[0] / 2), float(tt[1] / 2)],
+                'z4': int(z4),
+                'parities': par,
+                'residual': res,
+            }
+        )
     return out[0], out
 
 
@@ -347,27 +382,27 @@ def _z4_indicator(H, R_list, nawf, nocc, names, atom_of, frac, perm, spinful, t0
 # --------------------------------------------------------------------------- #
 def _hsp_table(lat, n):
     """Return {name: (kf, m_rot)} of C_m-invariant momenta needed for Q^(n)."""
-    if (lat, n) == ("hex", 3):
-        return {"K": ([1/3, 1/3], 3), "Kp": ([2/3, 2/3], 3)}
-    if (lat, n) == ("hex", 6):
-        return {"M": ([0.5, 0.0], 2), "K": ([1/3, 1/3], 3)}
-    if (lat, n) == ("sq", 4):
-        return {"X": ([0.5, 0.0], 2), "M": ([0.5, 0.5], 4)}
-    if (lat, n) == ("sq", 2):
-        return {"X": ([0.5, 0.0], 2), "Y": ([0.0, 0.5], 2), "M": ([0.5, 0.5], 2)}
-    raise ValueError("no HOTI table for (%s, C%d)" % (lat, n))
+    if (lat, n) == ('hex', 3):
+        return {'K': ([1 / 3, 1 / 3], 3), 'Kp': ([2 / 3, 2 / 3], 3)}
+    if (lat, n) == ('hex', 6):
+        return {'M': ([0.5, 0.0], 2), 'K': ([1 / 3, 1 / 3], 3)}
+    if (lat, n) == ('sq', 4):
+        return {'X': ([0.5, 0.0], 2), 'M': ([0.5, 0.5], 4)}
+    if (lat, n) == ('sq', 2):
+        return {'X': ([0.5, 0.0], 2), 'Y': ([0.0, 0.5], 2), 'M': ([0.5, 0.5], 2)}
+    raise ValueError('no HOTI table for (%s, C%d)' % (lat, n))
 
 
 def _corner_charge(n, inv):
     """Nominal electronic corner charge Q^(n)/e (mod 1) from the invariants dict."""
     if n == 3:
-        return (1/3) * inv["K"][2]
+        return (1 / 3) * inv['K'][2]
     if n == 6:
-        return 0.25 * inv["M"][1] + (1/6) * inv["K"][1]
+        return 0.25 * inv['M'][1] + (1 / 6) * inv['K'][1]
     if n == 4:
-        return 0.25 * (inv["X"][1] + 2*inv["M"][1] + 3*inv["M"][2])
+        return 0.25 * (inv['X'][1] + 2 * inv['M'][1] + 3 * inv['M'][2])
     if n == 2:
-        return 0.25 * (-inv["X"][1] - inv["Y"][1] + inv["M"][1])
+        return 0.25 * (-inv['X'][1] - inv['Y'][1] + inv['M'][1])
     raise ValueError(n)
 
 
@@ -376,19 +411,20 @@ def _polarization(n, inv):
     if n == 3:
         # P = v (a1 + 2 a2), v in {0, 1/3, 2/3}: those are the only C3-invariant
         # polarizations -- (v, v) is NOT one of them (C3 (v,v) = (-2v, -v)).
-        v = (2/3) * (inv["K"][1] + 2*inv["K"][2]); return (v, 2*v)
+        v = (2 / 3) * (inv['K'][1] + 2 * inv['K'][2])
+        return (v, 2 * v)
     if n == 6:
         return (0.0, 0.0)
     if n == 4:
-        v = 0.5 * inv["X"][1]; return (v, v)
+        v = 0.5 * inv['X'][1]
+        return (v, v)
     if n == 2:
-        return (0.5*(inv["Y"][1] + inv["M"][1]), 0.5*(inv["X"][1] + inv["M"][1]))
+        return (0.5 * (inv['Y'][1] + inv['M'][1]), 0.5 * (inv['X'][1] + inv['M'][1]))
     raise ValueError(n)
 
 
 # --------------------------------------------------------------------------- #
-def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
-                       symprec=1e-2, verbose=True):
+def do_hoti_indicators(data_controller, nbnd_occ='auto', is_lm=False, symprec=1e-2, verbose=True):
     """C_n rotation-eigenvalue HOTI indicators (see module docstring).
 
     Returns a dict: ``n`` (principal rotation), ``lattice``, ``multiplicities``
@@ -410,36 +446,55 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
     # spinful (SOC): C_n eigenvalues are the m-th roots of -1, so the spinless->p
     # labeling has an unfixable global-phase gauge -> corner charge uncertified.
     # spinless (scalar-relativistic): roots of +1, canonical p-labels -> certified.
-    spinful = bool(attr.get("dftSO", False))
+    spinful = bool(attr.get('dftSO', False))
 
-    nelec = int(round(attr["nelec"]))
-    nocc = (nelec if spinful else nelec // 2) if nbnd_occ == "auto" else int(nbnd_occ)
+    nelec = int(round(attr['nelec']))
+    nocc = (nelec if spinful else nelec // 2) if nbnd_occ == 'auto' else int(nbnd_occ)
 
     # spinful HR is in the j basis -> rotate to lm; spinless HR is already real-lm.
     if not is_lm and spinful:
-        stash = {k: np.copy(arry[k]) for k in ("HRs", "Hks") if k in arry}
-        stash_basis = arry.get("basis")
+        stash = {k: np.copy(arry[k]) for k in ('HRs', 'Hks') if k in arry}
+        stash_basis = arry.get('basis')
         j_to_lm_hamiltonian(data_controller)
     labels = lm_basis_labels(data_controller)
-    fname = "hoti_lm_HRs.dat"
+    fname = 'hoti_lm_HRs.dat'
     data_controller.write_HRs(fname)
     if not is_lm and spinful:
         for k, v in stash.items():
             arry[k] = v
         if stash_basis is not None:
-            arry["basis"] = stash_basis
+            arry['basis'] = stash_basis
 
-    out = dict(n=None, lattice=None, multiplicities={}, invariants={},
-               polarization=None, polarization_vanishes=None, corner_charge=None,
-               corner_charge_set=None, centre=None, centre_atom=None, axes=None,
-               certified=False, residual=None, hsp_dev=None, hsp_gapped=None,
-               nocc=nocc, spinful=spinful, z4=None, z2_inv=None, z4_centre=None,
-               z4_centre_atom=None, z4_centres=None, z4_centre_ambiguous=None,
-               error=None)
+    out = dict(
+        n=None,
+        lattice=None,
+        multiplicities={},
+        invariants={},
+        polarization=None,
+        polarization_vanishes=None,
+        corner_charge=None,
+        corner_charge_set=None,
+        centre=None,
+        centre_atom=None,
+        axes=None,
+        certified=False,
+        residual=None,
+        hsp_dev=None,
+        hsp_gapped=None,
+        nocc=nocc,
+        spinful=spinful,
+        z4=None,
+        z2_inv=None,
+        z4_centre=None,
+        z4_centre_atom=None,
+        z4_centres=None,
+        z4_centre_ambiguous=None,
+        error=None,
+    )
     if rank != 0:
         return comm.bcast(None, root=0)
 
-    hr = join(attr["opath"], fname)
+    hr = join(attr['opath'], fname)
     num_wann, R_list, degen, H = read_hr(hr)
     nawf = num_wann
     # C_n operator dimension: spinful basis is spin-doubled (norb = nawf/2), the
@@ -448,8 +503,8 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
     norb = nawf // 2 if spinful else nawf
     names = [_orbital(l) for l in labels[:norb]]
     atom_of = [_atom_index(l) for l in labels[:norb]]
-    frac = fractional_coords(arry["tau"], arry["a_vectors"], attr["alat"])
-    species = list(arry["atoms"])
+    frac = fractional_coords(arry['tau'], arry['a_vectors'], attr['alat'])
+    species = list(arry['atoms'])
 
     # --- inversion Z4 indicator (centrosymmetric materials, e.g. 1T-TMDs) -----
     # Independent of the rotation route below, so it is reported even for cells
@@ -457,40 +512,55 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
     inv_op = inversion_map(frac, species, symprec)
     if inv_op is not None:
         perm_i, t0 = inv_op
-        best, allz = _z4_indicator(H, R_list, nawf, nocc, names, atom_of,
-                                   frac, perm_i, spinful, t0)
-        out["z4"] = best["z4"]; out["z2_inv"] = best["z4"] % 2
-        out["parities"] = best["parities"]
-        out["z4_centre"] = best["centre"]
-        out["z4_centre_atom"] = _axis_label(best["centre"], frac, species, symprec)
-        out["z4_centres"] = [{"centre": c["centre"], "z4": c["z4"]} for c in allz]
-        out["z4_centre_ambiguous"] = len({c["z4"] for c in allz}) > 1
+        best, allz = _z4_indicator(H, R_list, nawf, nocc, names, atom_of, frac, perm_i, spinful, t0)
+        out['z4'] = best['z4']
+        out['z2_inv'] = best['z4'] % 2
+        out['parities'] = best['parities']
+        out['z4_centre'] = best['centre']
+        out['z4_centre_atom'] = _axis_label(best['centre'], frac, species, symprec)
+        out['z4_centres'] = [{'centre': c['centre'], 'z4': c['z4']} for c in allz]
+        out['z4_centre_ambiguous'] = len({c['z4'] for c in allz}) > 1
         if verbose:
-            print("hoti: inversion present -> Z4 = %d (Z2 = %d)%s  about the centre "
-                  "(%.3f, %.3f) [%s]  [H,P]/W=%.1e"
-                  % (best["z4"], best["z4"] % 2,
-                     "  HOTI" if best["z4"] == 2 else
-                     ("  QSHI" if best["z4"] % 2 else ""),
-                     best["centre"][0], best["centre"][1], out["z4_centre_atom"],
-                     best["residual"]))
-            if out["z4_centre_ambiguous"]:
-                print("hoti: NOTE Z4 is centre-dependent [%s] -- the value above is "
-                      "for the centre the structure is written about"
-                      % ", ".join("(%.2f,%.2f)->%d" % (c["centre"][0], c["centre"][1],
-                                                       c["z4"]) for c in allz))
+            print(
+                'hoti: inversion present -> Z4 = %d (Z2 = %d)%s  about the centre '
+                '(%.3f, %.3f) [%s]  [H,P]/W=%.1e'
+                % (
+                    best['z4'],
+                    best['z4'] % 2,
+                    '  HOTI' if best['z4'] == 2 else ('  QSHI' if best['z4'] % 2 else ''),
+                    best['centre'][0],
+                    best['centre'][1],
+                    out['z4_centre_atom'],
+                    best['residual'],
+                )
+            )
+            if out['z4_centre_ambiguous']:
+                print(
+                    'hoti: NOTE Z4 is centre-dependent [%s] -- the value above is '
+                    'for the centre the structure is written about'
+                    % ', '.join(
+                        '(%.2f,%.2f)->%d' % (c['centre'][0], c['centre'][1], c['z4']) for c in allz
+                    )
+                )
 
     # --- lattice type from the in-plane cell angle ---------------------------
-    av = np.asarray(arry["a_vectors"], float)
-    ang = np.degrees(np.arccos(np.dot(av[0, :2], av[1, :2]) /
-                               (np.linalg.norm(av[0, :2]) * np.linalg.norm(av[1, :2]))))
-    lat = "hex" if abs(ang - 120) < 5 or abs(ang - 60) < 5 else ("sq" if abs(ang - 90) < 5 else None)
+    av = np.asarray(arry['a_vectors'], float)
+    ang = np.degrees(
+        np.arccos(
+            np.dot(av[0, :2], av[1, :2]) / (np.linalg.norm(av[0, :2]) * np.linalg.norm(av[1, :2]))
+        )
+    )
+    lat = (
+        'hex' if abs(ang - 120) < 5 or abs(ang - 60) < 5 else ('sq' if abs(ang - 90) < 5 else None)
+    )
     if lat is None:
-        out["error"] = ("unsupported lattice angle %.1f deg (need hexagonal or "
-                        "square/rectangular)" % ang)
+        out['error'] = (
+            'unsupported lattice angle %.1f deg (need hexagonal or ' 'square/rectangular)' % ang
+        )
         if verbose:
-            print("hoti: %s -> corner charge not applicable" % out["error"])
+            print('hoti: %s -> corner charge not applicable' % out['error'])
         return comm.bcast(out, root=0)
-    out["lattice"] = lat
+    out['lattice'] = lat
 
     HG = _Hk(H, R_list, [0.0, 0.0], nawf)
     bandwidth = max(np.abs(H[R]).max() for R in R_list)
@@ -499,7 +569,7 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
     # The axis does not enter here: moving the centre multiplies C by a global phase
     # at each k, so [H,C] is identical on every axis.
     n, axes = None, None
-    for cand in ((6, 4, 3, 2) if lat == "hex" else (4, 2)):
+    for cand in (6, 4, 3, 2) if lat == 'hex' else (4, 2):
         if (lat, cand) not in _M:
             continue
         Mf = _M[(lat, cand)]
@@ -507,24 +577,28 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
         if perm is None:
             continue
         Mrec = np.linalg.inv(Mf).T
-        fr = np.array(frac, float, copy=True); fr[:, :2] -= cs[0][None, :]
+        fr = np.array(frac, float, copy=True)
+        fr[:, :2] -= cs[0][None, :]
         C = rotation_operator(cand, [0.0, 0.0], names, atom_of, fr, perm, Mrec, spinful)
         res = np.abs(HG @ C - C @ HG).max() / bandwidth
         if res < 1e-3:
             n, axes = cand, cs
-            out["residual"] = float(res)
+            out['residual'] = float(res)
             break
     if n is None:
-        out["error"] = ("no out-of-plane C_n rotation (only in-plane C2 / mirrors) "
-                        "-- rotation corner-charge indicator not applicable")
+        out['error'] = (
+            'no out-of-plane C_n rotation (only in-plane C2 / mirrors) '
+            '-- rotation corner-charge indicator not applicable'
+        )
         if verbose:
-            print("hoti: %s" % out["error"])
+            print('hoti: %s' % out['error'])
         return comm.bcast(out, root=0)
-    out["n"] = n
+    out['n'] = n
     if verbose:
-        print("hoti: lattice=%s, principal rotation C%d, [H,C%d]/W=%.2e at Gamma; "
-              "%d inequivalent C%d axes"
-              % (lat, n, n, out["residual"], len(axes), n))
+        print(
+            'hoti: lattice=%s, principal rotation C%d, [H,C%d]/W=%.2e at Gamma; '
+            '%d inequivalent C%d axes' % (lat, n, n, out['residual'], len(axes), n)
+        )
 
     table = _hsp_table(lat, n)
     m_orders = sorted({m for _, m in table.values()})
@@ -536,7 +610,8 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
         fr[:, :2] -= np.asarray(centre, float)[None, :]
 
         def mult_at(kf, m):
-            Mfm = _M[(lat, m)]; Mrm = np.linalg.inv(Mfm).T
+            Mfm = _M[(lat, m)]
+            Mrm = np.linalg.inv(Mfm).T
             permm = rotation_map(fr, species, Mfm, symprec)
             C = rotation_operator(m, kf, names, atom_of, fr, permm, Mrm, spinful)
             Hm = _Hk(H, R_list, kf, nawf)
@@ -549,60 +624,89 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
             g, _, dv = mult_at([0.0, 0.0], m)
             gamma[m] = g
             gdev = max(gdev, dv)
-        mult = {"Gamma": {m: gamma[m] for m in m_orders}}
+        mult = {'Gamma': {m: gamma[m] for m in m_orders}}
         inv, diag = {}, {}
         max_dev = gdev
         for name, (kf, m) in table.items():
             mlt, r, dev = mult_at(kf, m)
             mult[name] = mlt
-            inv[name] = {p: mlt[p] - gamma[m][p] for p in mlt}     # [Pi_p^(m)]
+            inv[name] = {p: mlt[p] - gamma[m][p] for p in mlt}  # [Pi_p^(m)]
             diag[name] = (r, dev)
             max_dev = max(max_dev, dev)
         p1, p2 = _polarization(n, inv)
-        return (mult, inv, (float(p1 % 1.0), float(p2 % 1.0)),
-                float(_corner_charge(n, inv) % 1.0), diag, float(max_dev))
+        return (
+            mult,
+            inv,
+            (float(p1 % 1.0), float(p2 % 1.0)),
+            float(_corner_charge(n, inv) % 1.0),
+            diag,
+            float(max_dev),
+        )
 
     # --- select the axis on which the bulk polarization vanishes -------------
     # Q^(n) is defined only where P = 0, and P depends on the axis; the P = 0 axis is
     # the Wyckoff position that sits at the corner of the corresponding flake.
     results = [analyse(c) for c in axes]
-    out["axes"] = [{"centre": [float(c[0]), float(c[1])],
-                    "atom": _axis_label(c, frac, species, symprec),
-                    "polarization": r[2], "corner_charge": r[3]}
-                   for c, r in zip(axes, results)]
-    pick = next((i for i, r in enumerate(results)
-                 if abs(r[2][0]) < 1e-6 and abs(r[2][1]) < 1e-6), None)
-    out["polarization_vanishes"] = pick is not None
+    out['axes'] = [
+        {
+            'centre': [float(c[0]), float(c[1])],
+            'atom': _axis_label(c, frac, species, symprec),
+            'polarization': r[2],
+            'corner_charge': r[3],
+        }
+        for c, r in zip(axes, results)
+    ]
+    pick = next(
+        (i for i, r in enumerate(results) if abs(r[2][0]) < 1e-6 and abs(r[2][1]) < 1e-6), None
+    )
+    out['polarization_vanishes'] = pick is not None
     if pick is None:
-        pick = 0                     # no P = 0 axis -> corner charge is ill-defined
+        pick = 0  # no P = 0 axis -> corner charge is ill-defined
     mult, inv, pol, Qc, diag, max_dev = results[pick]
-    out["centre"] = [float(axes[pick][0]), float(axes[pick][1])]
-    out["centre_atom"] = _axis_label(axes[pick], frac, species, symprec)
-    out["multiplicities"] = mult
-    out["invariants"] = inv
-    out["polarization"] = pol
-    out["corner_charge"] = Qc
+    out['centre'] = [float(axes[pick][0]), float(axes[pick][1])]
+    out['centre_atom'] = _axis_label(axes[pick], frac, species, symprec)
+    out['multiplicities'] = mult
+    out['invariants'] = inv
+    out['polarization'] = pol
+    out['corner_charge'] = Qc
     # The C_n eigenvalues of the occupied subspace must be clean m-th roots of
     # +-1; max_dev is the largest deviation.  A big value means the occupied
     # projector is NOT C_n-symmetric -- a band touches the Fermi level / a
     # degenerate multiplet at the HSP is split by the nocc cutoff (near-metallic
     # or an unopened crossing, e.g. a spinless run before SOC gaps it).  The
     # [Pi_p] counts, hence the corner charge, are then meaningless.
-    out["hsp_dev"] = float(max_dev)
-    out["hsp_gapped"] = bool(max_dev < 1e-1)
+    out['hsp_dev'] = float(max_dev)
+    out['hsp_gapped'] = bool(max_dev < 1e-1)
 
     if verbose:
         for i, (c, r) in enumerate(zip(axes, results)):
-            print("hoti: C%d axis (%.3f, %.3f) [%-5s]  P=(%.3f, %.3f)  Q=%.3f%s"
-                  % (n, c[0], c[1], _axis_label(c, frac, species, symprec),
-                     r[2][0], r[2][1], r[3],
-                     "   <- P=0, selected" if (i == pick and
-                                               out["polarization_vanishes"]) else ""))
+            print(
+                'hoti: C%d axis (%.3f, %.3f) [%-5s]  P=(%.3f, %.3f)  Q=%.3f%s'
+                % (
+                    n,
+                    c[0],
+                    c[1],
+                    _axis_label(c, frac, species, symprec),
+                    r[2][0],
+                    r[2][1],
+                    r[3],
+                    '   <- P=0, selected' if (i == pick and out['polarization_vanishes']) else '',
+                )
+            )
         for name in table:
             r, dev = diag[name]
-            print("hoti: %-3s (C%d)  mult=%s  [Pi_p]=%s  ([H,C]/W=%.1e, dev=%.0e)%s"
-                  % (name, order_of[name], dict(mult[name]), dict(inv[name]), r, dev,
-                     "  <- NOT a clean C_n eigenspace" if dev > 1e-1 else ""))
+            print(
+                'hoti: %-3s (C%d)  mult=%s  [Pi_p]=%s  ([H,C]/W=%.1e, dev=%.0e)%s'
+                % (
+                    name,
+                    order_of[name],
+                    dict(mult[name]),
+                    dict(inv[name]),
+                    r,
+                    dev,
+                    '  <- NOT a clean C_n eigenspace' if dev > 1e-1 else '',
+                )
+            )
 
     if spinful:
         # the spinless->p labeling has a global-phase gauge, one per rotation order;
@@ -610,42 +714,63 @@ def do_hoti_indicators(data_controller, nbnd_occ="auto", is_lm=False,
         qset = set()
         for shifts in product(*[range(m) for m in m_orders]):
             sh_of = dict(zip(m_orders, shifts))
-            inv_sh = {name: {p: inv[name][((p - 1 + sh_of[order_of[name]])
-                                           % order_of[name]) + 1] for p in inv[name]}
-                      for name in inv}
+            inv_sh = {
+                name: {
+                    p: inv[name][((p - 1 + sh_of[order_of[name]]) % order_of[name]) + 1]
+                    for p in inv[name]
+                }
+                for name in inv
+            }
             try:
                 qset.add(round(_corner_charge(n, inv_sh) % 1.0, 6))
             except Exception:
                 pass
-        out["corner_charge_set"] = sorted(qset)
-        out["certified"] = False    # spinful: Eq. 11 is a spinless formula
+        out['corner_charge_set'] = sorted(qset)
+        out['certified'] = False  # spinful: Eq. 11 is a spinless formula
     else:
         # spinless: canonical p-labels -> the corner charge is unique... but only if
         # the occupied projector is actually C_n-symmetric (hsp_gapped).
-        out["corner_charge_set"] = [round(float(Qc), 6)]
-        out["certified"] = bool(out["hsp_gapped"])
+        out['corner_charge_set'] = [round(float(Qc), 6)]
+        out['certified'] = bool(out['hsp_gapped'])
 
     if verbose:
-        if not out["hsp_gapped"]:
-            print("hoti: WARNING occupied C%d eigenvalues deviate by %.2f from clean "
-                  "roots of unity -- a band touches E_F / a degenerate multiplet is "
-                  "cut by the occupation at an HSP; the corner charge is UNRELIABLE "
-                  "(check the gap; if this is a spinless run, SOC may gap it)."
-                  % (n, out["hsp_dev"]))
-        if not out["polarization_vanishes"]:
-            print("hoti: no C%d axis has P=0 (best P=(%.3f, %.3f) e) -- corner charge "
-                  "ill-defined" % (n, pol[0], pol[1]))
+        if not out['hsp_gapped']:
+            print(
+                'hoti: WARNING occupied C%d eigenvalues deviate by %.2f from clean '
+                'roots of unity -- a band touches E_F / a degenerate multiplet is '
+                'cut by the occupation at an HSP; the corner charge is UNRELIABLE '
+                '(check the gap; if this is a spinless run, SOC may gap it).' % (n, out['hsp_dev'])
+            )
+        if not out['polarization_vanishes']:
+            print(
+                'hoti: no C%d axis has P=0 (best P=(%.3f, %.3f) e) -- corner charge '
+                'ill-defined' % (n, pol[0], pol[1])
+            )
         elif spinful:
-            print("hoti: Q_corner = %.3f e on the (%.3f, %.3f) [%s] axis, P=0 ;  "
-                  "spinful set = %s e  (NOT certified: Eq. 11 is spinless -- rerun "
-                  "scalar-relativistically to confirm, 2 x Q_spinless == Q mod e)"
-                  % (Qc, out["centre"][0], out["centre"][1], out["centre_atom"],
-                     out["corner_charge_set"]))
+            print(
+                'hoti: Q_corner = %.3f e on the (%.3f, %.3f) [%s] axis, P=0 ;  '
+                'spinful set = %s e  (NOT certified: Eq. 11 is spinless -- rerun '
+                'scalar-relativistically to confirm, 2 x Q_spinless == Q mod e)'
+                % (
+                    Qc,
+                    out['centre'][0],
+                    out['centre'][1],
+                    out['centre_atom'],
+                    out['corner_charge_set'],
+                )
+            )
         else:
-            print("hoti: Q_corner = %.3f e on the (%.3f, %.3f) [%s] axis, P=0  (%s)"
-                  % (Qc, out["centre"][0], out["centre"][1], out["centre_atom"],
-                     "CERTIFIED: scalar-relativistic, canonical C_%d eigenvalue labels"
-                     % n if out["hsp_gapped"] else
-                     "UNCERTIFIED: occupied C_%d eigenvalues not clean (dev=%.2f)"
-                     % (n, out["hsp_dev"])))
+            print(
+                'hoti: Q_corner = %.3f e on the (%.3f, %.3f) [%s] axis, P=0  (%s)'
+                % (
+                    Qc,
+                    out['centre'][0],
+                    out['centre'][1],
+                    out['centre_atom'],
+                    'CERTIFIED: scalar-relativistic, canonical C_%d eigenvalue labels' % n
+                    if out['hsp_gapped']
+                    else 'UNCERTIFIED: occupied C_%d eigenvalues not clean (dev=%.2f)'
+                    % (n, out['hsp_dev']),
+                )
+            )
     return comm.bcast(out, root=0)

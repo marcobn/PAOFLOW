@@ -59,8 +59,7 @@ def _as_hk_nawf_nawf_nk_nspin(Hk):
 
     if Hk.ndim != 4:
         raise ValueError(
-            "Hamiltonian must be 4D: (nawf,nawf,nkpts,nspin) "
-            "or (nkpts,nawf,nawf,nspin)."
+            'Hamiltonian must be 4D: (nawf,nawf,nkpts,nspin) ' 'or (nkpts,nawf,nawf,nspin).'
         )
 
     if Hk.shape[0] == Hk.shape[1]:
@@ -70,9 +69,9 @@ def _as_hk_nawf_nawf_nk_nspin(Hk):
         return np.transpose(Hk, (1, 2, 0, 3))
 
     raise ValueError(
-        "Could not identify Hamiltonian layout. Expected "
-        "(nawf,nawf,nkpts,nspin) or (nkpts,nawf,nawf,nspin), "
-        f"got {Hk.shape}."
+        'Could not identify Hamiltonian layout. Expected '
+        '(nawf,nawf,nkpts,nspin) or (nkpts,nawf,nawf,nspin), '
+        f'got {Hk.shape}.'
     )
 
 
@@ -83,8 +82,7 @@ def _as_sk_nawf_nawf_nk_nspin(Sk, target_shape):
 
     if Sk.shape != target_shape:
         raise ValueError(
-            f"Overlap shape {Sk.shape} is incompatible with Hamiltonian "
-            f"shape {target_shape}."
+            f'Overlap shape {Sk.shape} is incompatible with Hamiltonian ' f'shape {target_shape}.'
         )
 
     return Sk
@@ -96,7 +94,7 @@ def _get_fermi(attributes, arrays=None, fermi=None):
     if fermi is not None:
         return float(fermi)
 
-    candidate_keys = ("Efermi", "fermi", "fermi_energy", "Ef", "efermi")
+    candidate_keys = ('Efermi', 'fermi', 'fermi_energy', 'Ef', 'efermi')
 
     for key in candidate_keys:
         if key in attributes:
@@ -163,12 +161,12 @@ def _get_k_weights(arrays, attributes, nkpts, k_weights_key=None, comm=None):
         key = _first_key(
             arrays,
             (
-                "kq_wt",
-                "kqwt",
-                "k_weights",
-                "kweights",
-                "wk",
-                "weights",
+                'kq_wt',
+                'kqwt',
+                'k_weights',
+                'kweights',
+                'wk',
+                'weights',
             ),
         )
 
@@ -189,7 +187,7 @@ def _get_k_weights(arrays, attributes, nkpts, k_weights_key=None, comm=None):
         global_sum = local_sum
 
     if abs(global_sum) < 1.0e-14:
-        raise ValueError("The global sum of k-point weights is zero.")
+        raise ValueError('The global sum of k-point weights is zero.')
 
     return weights / global_sum
 
@@ -238,15 +236,15 @@ def green_local(
     energies = np.asarray(energies, dtype=float)
 
     if energies.ndim != 1:
-        raise ValueError("energies must be a 1D array.")
+        raise ValueError('energies must be a 1D array.')
     if eta <= 0.0:
-        raise ValueError("eta must be positive for a retarded Green function.")
+        raise ValueError('eta must be positive for a retarded Green function.')
     if energy_block < 1:
-        raise ValueError("energy_block must be at least 1.")
+        raise ValueError('energy_block must be at least 1.')
 
     nawf, nawf2, nkpts, nspin = Hk.shape
     if nawf != nawf2:
-        raise ValueError("Hamiltonian must be square in orbital space.")
+        raise ValueError('Hamiltonian must be square in orbital space.')
 
     if Sk is not None:
         Sk = _as_sk_nawf_nawf_nk_nspin(Sk, Hk.shape)
@@ -256,7 +254,7 @@ def green_local(
     else:
         k_weights = np.asarray(k_weights, dtype=float).reshape(-1)
         if k_weights.size != nkpts:
-            raise ValueError(f"k_weights must have length {nkpts}.")
+            raise ValueError(f'k_weights must have length {nkpts}.')
         # total = np.sum(k_weights)
         # if abs(total) < 1.0e-14:
         #     raise ValueError("The sum of k-point weights is zero.")
@@ -267,9 +265,7 @@ def green_local(
             k_weights = np.asarray(k_weights, dtype=float).reshape(-1)
 
             if k_weights.size != nkpts:
-                raise ValueError(
-                    f"k_weights must have shape ({nkpts},), got {k_weights.shape}."
-                )
+                raise ValueError(f'k_weights must have shape ({nkpts},), got {k_weights.shape}.')
 
     ne = energies.size
     dtype = np.result_type(Hk.dtype, np.complex128)
@@ -296,16 +292,13 @@ def green_local(
                 - Hbatch[None, :, :, :, :]
             )
         else:
-            mat = (
-                z[:, None, None, None, None] * Sbatch[None, :, :, :, :]
-                - Hbatch[None, :, :, :, :]
-            )
+            mat = z[:, None, None, None, None] * Sbatch[None, :, :, :, :] - Hbatch[None, :, :, :, :]
 
         rhs = np.broadcast_to(eye, mat.shape)
         Gbatch = np.linalg.solve(mat, rhs)  # Gbatch[e, k, s, a, b]
 
         G_loc[i0:i1] = np.einsum(
-            "k,eksab->eabs",
+            'k,eksab->eabs',
             k_weights,
             Gbatch,
             optimize=True,
@@ -334,15 +327,15 @@ def green_k(
     energies = np.asarray(energies, dtype=float)
 
     if energies.ndim != 1:
-        raise ValueError("energies must be a 1D array.")
+        raise ValueError('energies must be a 1D array.')
     if eta <= 0.0:
-        raise ValueError("eta must be positive for a retarded Green function.")
+        raise ValueError('eta must be positive for a retarded Green function.')
     if energy_block < 1:
-        raise ValueError("energy_block must be at least 1.")
+        raise ValueError('energy_block must be at least 1.')
 
     nawf, nawf2, nkpts, nspin = Hk.shape
     if nawf != nawf2:
-        raise ValueError("Hamiltonian must be square in orbital space.")
+        raise ValueError('Hamiltonian must be square in orbital space.')
 
     if Sk is not None:
         Sk = _as_sk_nawf_nawf_nk_nspin(Sk, Hk.shape)
@@ -370,10 +363,7 @@ def green_k(
                 - Hbatch[None, :, :, :, :]
             )
         else:
-            mat = (
-                z[:, None, None, None, None] * Sbatch[None, :, :, :, :]
-                - Hbatch[None, :, :, :, :]
-            )
+            mat = z[:, None, None, None, None] * Sbatch[None, :, :, :, :] - Hbatch[None, :, :, :, :]
 
         rhs = np.broadcast_to(eye, mat.shape)
         Gbatch = np.linalg.solve(mat, rhs)  # Gbatch[e, k, s, a, b]
@@ -403,7 +393,7 @@ def dos_from_green(G_loc):
 
     G_loc = np.asarray(G_loc)
     if G_loc.ndim != 4:
-        raise ValueError("G_loc must have shape (ne,nawf,nawf,nspin).")
+        raise ValueError('G_loc must have shape (ne,nawf,nawf,nspin).')
 
     trace_g = np.trace(G_loc, axis1=1, axis2=2)
     return -np.imag(trace_g) / np.pi
@@ -425,28 +415,28 @@ def pdos_from_green(G_loc):
 
     G_loc = np.asarray(G_loc)
     if G_loc.ndim != 4:
-        raise ValueError("G_loc must have shape (ne,nawf,nawf,nspin).")
+        raise ValueError('G_loc must have shape (ne,nawf,nawf,nspin).')
 
     diag_g = np.diagonal(G_loc, axis1=1, axis2=2)  # (ne,nspin,nawf)
     pdos = -np.imag(diag_g) / np.pi
     return np.transpose(pdos, (0, 2, 1))
 
 
-def _write_dos_files(energies, dos, output_dir=".", prefix="green_dos"):
+def _write_dos_files(energies, dos, output_dir='.', prefix='green_dos'):
     """Write green_dos_<spin>.dat files."""
 
     energies = np.asarray(energies, dtype=float)
     dos = np.asarray(dos, dtype=float)
 
     if dos.ndim != 2:
-        raise ValueError("dos must have shape (ne,nspin).")
+        raise ValueError('dos must have shape (ne,nspin).')
     if energies.size != dos.shape[0]:
-        raise ValueError("energies and DOS have incompatible lengths.")
+        raise ValueError('energies and DOS have incompatible lengths.')
 
     os.makedirs(output_dir, exist_ok=True)
 
     for ispin in range(dos.shape[1]):
-        filename = os.path.join(output_dir, f"{prefix}_{ispin}.dat")
+        filename = os.path.join(output_dir, f'{prefix}_{ispin}.dat')
         np.savetxt(
             filename,
             np.column_stack((energies, dos[:, ispin])),
@@ -514,21 +504,21 @@ def do_greens(
 
     energies = np.asarray(energies, dtype=float)
     if energies.ndim != 1:
-        raise ValueError("energies must be a 1D array.")
+        raise ValueError('energies must be a 1D array.')
     if eta <= 0.0:
-        raise ValueError("eta must be positive for a retarded Green function.")
+        raise ValueError('eta must be positive for a retarded Green function.')
     if energy_block < 1:
-        raise ValueError("energy_block must be at least 1.")
+        raise ValueError('energy_block must be at least 1.')
 
     if hamiltonian_key is None:
         hamiltonian_key = _first_key(
             arrays,
-            ("Hksp", "Hks", "Hk", "hamiltonian"),
+            ('Hksp', 'Hks', 'Hk', 'hamiltonian'),
         )
 
     if hamiltonian_key is None:
         raise KeyError(
-            "Could not find a Hamiltonian array. Pass hamiltonian_key explicitly, "
+            'Could not find a Hamiltonian array. Pass hamiltonian_key explicitly, '
             "for example hamiltonian_key='Hksp'."
         )
     if hamiltonian_key not in arrays:
@@ -555,12 +545,10 @@ def do_greens(
         comm=comm,
     )
 
-
-
-    arrays["green_energies"] = energies
-    arrays["green_eta"] = eta
-    arrays["green_fermi"] = ef
-    arrays["green_energy_block"] = int(energy_block)
+    arrays['green_energies'] = energies
+    arrays['green_eta'] = eta
+    arrays['green_fermi'] = ef
+    arrays['green_energy_block'] = int(energy_block)
 
     results = {}
 
@@ -583,26 +571,26 @@ def do_greens(
 
         if rank == 0:
             if return_local:
-                arrays["G_loc"] = G_loc
-                results["G_loc"] = G_loc
+                arrays['G_loc'] = G_loc
+                results['G_loc'] = G_loc
 
             if compute_dos:
                 dos = dos_from_green(G_loc)
                 pdos = pdos_from_green(G_loc)
 
-                arrays["dos_green"] = dos
-                arrays["pdos_green"] = pdos
+                arrays['dos_green'] = dos
+                arrays['pdos_green'] = pdos
 
-                results["dos_green"] = dos
-                results["pdos_green"] = pdos
+                results['dos_green'] = dos
+                results['pdos_green'] = pdos
 
                 if write_files:
-                    output_dir = attributes.get("opath", ".")
+                    output_dir = attributes.get('opath', '.')
                     _write_dos_files(
                         energies,
                         dos,
                         output_dir=output_dir,
-                        prefix="green_dos",
+                        prefix='green_dos',
                     )
 
     if return_kresolved:
@@ -615,13 +603,13 @@ def do_greens(
             energy_block=energy_block,
         )
 
-        arrays["G_k"] = G_k
-        results["G_k"] = G_k
+        arrays['G_k'] = G_k
+        results['G_k'] = G_k
 
     if rank == 0:
-        results["green_energies"] = energies
-        results["green_eta"] = eta
-        results["green_fermi"] = ef
-        results["green_energy_block"] = int(energy_block)
+        results['green_energies'] = energies
+        results['green_eta'] = eta
+        results['green_fermi'] = ef
+        results['green_energy_block'] = int(energy_block)
 
     return results

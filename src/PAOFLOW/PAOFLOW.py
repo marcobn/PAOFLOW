@@ -1191,8 +1191,11 @@ class PAOFLOW:
             else:
                 # shells being removed, for the report (before the basis is reduced)
                 removed_shells = sorted(
-                    {'%s %s' % (orbital['atom'], orbital['label'])
-                     for orbital, semicore in zip(arrays['basis'], is_semicore) if semicore}
+                    {
+                        '%s %s' % (orbital['atom'], orbital['label'])
+                        for orbital, semicore in zip(arrays['basis'], is_semicore)
+                        if semicore
+                    }
                 )
 
                 # valence Hamiltonian: projected on rank 0, then broadcast like pao_hamiltonian
@@ -1214,7 +1217,13 @@ class PAOFLOW:
                     )
                     print(
                         'remove_semicore: nawf %d -> %d, nelec %g -> %g, min valence overlap %.4f'
-                        % (nawf_before, attr['nawf'], nelec_before, attr['nelec'], smallest_singular_value)
+                        % (
+                            nawf_before,
+                            attr['nawf'],
+                            nelec_before,
+                            attr['nelec'],
+                            smallest_singular_value,
+                        )
                     )
         except Exception as e:
             self.report_exception('remove_semicore')
@@ -2509,8 +2518,9 @@ class PAOFLOW:
         self.report_module_time('z2_invariant')
         return result
 
-    def hoti_characterize(self, method='indicators', nbnd_occ='auto', is_lm=False,
-                          symprec=1e-2, verbose=True):
+    def hoti_characterize(
+        self, method='indicators', nbnd_occ='auto', is_lm=False, symprec=1e-2, verbose=True
+    ):
         """
         Characterize a 2D higher-order topological insulator (HOTI) from the C_n
         rotation-eigenvalue symmetry indicators (Benalcazar, Li & Hughes, PRB 99,
@@ -2558,8 +2568,13 @@ class PAOFLOW:
                 print("hoti_characterize requires 'HRs'; run 'pao_hamiltonian' first.")
             return None
         try:
-            result = do_hoti_indicators(self.data_controller, nbnd_occ=nbnd_occ,
-                                        is_lm=is_lm, symprec=symprec, verbose=verbose)
+            result = do_hoti_indicators(
+                self.data_controller,
+                nbnd_occ=nbnd_occ,
+                is_lm=is_lm,
+                symprec=symprec,
+                verbose=verbose,
+            )
         except Exception as e:
             self.report_exception('hoti_characterize')
             if attr['abort_on_exception']:
@@ -2568,9 +2583,16 @@ class PAOFLOW:
         self.report_module_time('hoti_characterize')
         return result
 
-    def orbital_chern_number(self, nbnd_occ='auto', nk=24, gap_tol=0.1,
-                             n_sectors='auto', is_lm=False, verbose=True,
-                             lz_channels=None):
+    def orbital_chern_number(
+        self,
+        nbnd_occ='auto',
+        nk=24,
+        gap_tol=0.1,
+        n_sectors='auto',
+        is_lm=False,
+        verbose=True,
+        lz_channels=None,
+    ):
         """
         Orbital Chern number C_L from the feature-spectrum topology of L_z
         (Yao, Chu, Bansil, Lin & Chang, arXiv:2503.08138) -- the orbital analogue
@@ -2618,9 +2640,16 @@ class PAOFLOW:
                 print("orbital_chern_number requires 'HRs'; run 'pao_hamiltonian' first.")
             return None
         try:
-            result = do_orbital_chern(self.data_controller, nbnd_occ=nbnd_occ, nk=nk,
-                                      gap_tol=gap_tol, n_sectors=n_sectors, is_lm=is_lm,
-                                      verbose=verbose, lz_channels=lz_channels)
+            result = do_orbital_chern(
+                self.data_controller,
+                nbnd_occ=nbnd_occ,
+                nk=nk,
+                gap_tol=gap_tol,
+                n_sectors=n_sectors,
+                is_lm=is_lm,
+                verbose=verbose,
+                lz_channels=lz_channels,
+            )
         except Exception as e:
             self.report_exception('orbital_chern_number')
             if attr['abort_on_exception']:
@@ -2629,8 +2658,9 @@ class PAOFLOW:
         self.report_module_time('orbital_chern_number')
         return result
 
-    def spin_chern_number(self, nbnd_occ='auto', nk=24, gap_tol=0.005,
-                          n_sectors='auto', is_lm=False, verbose=True):
+    def spin_chern_number(
+        self, nbnd_occ='auto', nk=24, gap_tol=0.005, n_sectors='auto', is_lm=False, verbose=True
+    ):
         """
         Spin Chern number C_s (Prodan) from the feature-spectrum topology of S_z
         -- the spin analogue of 'orbital_chern_number', and a Z2 sanity check.
@@ -2669,9 +2699,16 @@ class PAOFLOW:
                 print("spin_chern_number requires 'HRs'; run 'pao_hamiltonian' first.")
             return None
         try:
-            result = do_orbital_chern(self.data_controller, nbnd_occ=nbnd_occ, nk=nk,
-                                      gap_tol=gap_tol, n_sectors=n_sectors, is_lm=is_lm,
-                                      verbose=verbose, operator='S')
+            result = do_orbital_chern(
+                self.data_controller,
+                nbnd_occ=nbnd_occ,
+                nk=nk,
+                gap_tol=gap_tol,
+                n_sectors=n_sectors,
+                is_lm=is_lm,
+                verbose=verbose,
+                operator='S',
+            )
         except Exception as e:
             self.report_exception('spin_chern_number')
             if attr['abort_on_exception']:
@@ -2746,9 +2783,7 @@ class PAOFLOW:
 
         self.report_module_time('site_projeted_bands')
 
-    def orbital_projected_bands(
-        self, atoms=None, orbitals=None, fname='orbital-projected-bands'
-    ):
+    def orbital_projected_bands(self, atoms=None, orbitals=None, fname='orbital-projected-bands'):
         """
         Compute an orbital-character-projected band structure ("fat bands").
 
@@ -2781,10 +2816,7 @@ class PAOFLOW:
 
         if 'E_k' not in arry or 'v_k' not in arry:
             if self.rank == 0:
-                print(
-                    "orbital_projected_bands requires band eigenvectors; "
-                    "run 'bands' first."
-                )
+                print('orbital_projected_bands requires band eigenvectors; ' "run 'bands' first.")
             return
 
         # Translate angular-momentum labels ('s','p','d','f') to l values.
@@ -2793,9 +2825,7 @@ class PAOFLOW:
             try:
                 l_sel = [L_LABELS[o.lower()] for o in orbitals]
             except (KeyError, AttributeError):
-                raise Exception(
-                    "'orbitals' must be a list of characters among 's','p','d','f'"
-                )
+                raise Exception("'orbitals' must be a list of characters among 's','p','d','f'")
 
         arry['orb_proj_atoms'] = atoms
         arry['orb_proj_l'] = l_sel
@@ -2854,7 +2884,7 @@ class PAOFLOW:
         if 'E_k' not in arry or 'v_k' not in arry:
             if self.rank == 0:
                 print(
-                    "species_orbital_projected_bands requires band "
+                    'species_orbital_projected_bands requires band '
                     "eigenvectors; run 'bands' first."
                 )
             return None
@@ -2916,10 +2946,7 @@ class PAOFLOW:
 
         if 'E_k' not in arry or 'v_k' not in arry:
             if self.rank == 0:
-                print(
-                    "character_projected_bands requires band eigenvectors; "
-                    "run 'bands' first."
-                )
+                print('character_projected_bands requires band eigenvectors; ' "run 'bands' first.")
             return None
 
         arry['orb_proj_characters'] = characters
@@ -3218,8 +3245,10 @@ class PAOFLOW:
             # repetitions must be positive integers
             repetitions = (nx, ny, nz)
             if any(int(n) != n or n < 1 for n in repetitions):
-                raise ValueError('supercell_Hamiltonian: nx, ny, nz must be positive integers, got %s'
-                                 % (repetitions,))
+                raise ValueError(
+                    'supercell_Hamiltonian: nx, ny, nz must be positive integers, got %s'
+                    % (repetitions,)
+                )
             repetitions = tuple(int(n) for n in repetitions)
             finite_directions = (cut_x, cut_y, cut_z)
 
@@ -3244,10 +3273,16 @@ class PAOFLOW:
                 print(
                     'supercell_Hamiltonian: %dx%dx%d cells, finite along %s, nawf %d -> %d, '
                     'R grid %dx%dx%d, HRs %.2f GB'
-                    % (*repetitions,
-                       ''.join('xyz'[i] for i in range(3) if finite_directions[i]) or 'none',
-                       nawf_before, attr['nawf'], attr['nk1'], attr['nk2'], attr['nk3'],
-                       arrays['HRs'].nbytes / 1e9)
+                    % (
+                        *repetitions,
+                        ''.join('xyz'[i] for i in range(3) if finite_directions[i]) or 'none',
+                        nawf_before,
+                        attr['nawf'],
+                        attr['nk1'],
+                        attr['nk2'],
+                        attr['nk3'],
+                        arrays['HRs'].nbytes / 1e9,
+                    )
                 )
         except Exception as e:
             self.report_exception('supercell_Hamiltonian')
@@ -9528,7 +9563,6 @@ class PAOFLOW:
             Number of energies treated simultaneously in the tensorized solver.
             Reduce this value if memory usage is too large.
         """
-
 
         # import numpy as np
         from .defs.do_greens_tensorial import do_greens

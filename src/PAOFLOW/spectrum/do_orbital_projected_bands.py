@@ -184,8 +184,7 @@ def orbital_projected_bands(data_controller):
             for n in range(nbnd):
                 for k in range(nkpi):
                     f.write(
-                        '%d %s %s\n'
-                        % (k, float(np.real(E_k[k, n, ispin])), float(weight[k, n]))
+                        '%d %s %s\n' % (k, float(np.real(E_k[k, n, ispin])), float(weight[k, n]))
                     )
 
 
@@ -245,7 +244,7 @@ def species_orbital_projected_bands(data_controller):
         raise Exception(
             "species_orbital_projected_bands requires the per-orbital 'basis' "
             'to resolve individual orbitals; it is not available for this run '
-            "(only an l-resolved projection is possible -- use "
+            '(only an l-resolved projection is possible -- use '
             "'orbital_projected_bands' instead)."
         )
 
@@ -263,8 +262,7 @@ def species_orbital_projected_bands(data_controller):
     species = arry.get('orb_proj_species', None)
     if species is None:
         raise Exception(
-            "species_orbital_projected_bands: no species requested; set "
-            "'orb_proj_species'."
+            'species_orbital_projected_bands: no species requested; set ' "'orb_proj_species'."
         )
 
     # Group this species' basis indices by individual orbital (shell, l, m).
@@ -279,7 +277,7 @@ def species_orbital_projected_bands(data_controller):
     if not groups:
         present = sorted({b['atom'] for b in basis})
         raise Exception(
-            "species_orbital_projected_bands: no orbitals found for species "
+            'species_orbital_projected_bands: no orbitals found for species '
             "'%s'. Species present in the basis: %s." % (species, present)
         )
 

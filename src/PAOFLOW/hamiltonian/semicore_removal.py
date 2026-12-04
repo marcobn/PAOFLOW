@@ -67,25 +67,33 @@ def check_semicore_prerequisites(data_controller: 'DataController') -> None:
 
     # the valence projection assumes an orthonormal PAO basis
     if 'Sks' in arry or 'SRs' in arry:
-        raise RuntimeError('remove_semicore: not implemented for a non-orthogonal basis '
-                           '(overlaps Sks/SRs present, e.g. acbn0 or save_overlaps)')
+        raise RuntimeError(
+            'remove_semicore: not implemented for a non-orthogonal basis '
+            '(overlaps Sks/SRs present, e.g. acbn0 or save_overlaps)'
+        )
 
     # the ad hoc spin-orbit arrays use their own per-atom orbital layout
     if attr.get('adhoc_SO', False) or any(key in arry for key in ADHOC_SOC_ARRAYS):
-        raise RuntimeError('remove_semicore: not implemented together with adhoc_spin_orbit; '
-                           'call remove_semicore() before adhoc_spin_orbit()')
+        raise RuntimeError(
+            'remove_semicore: not implemented together with adhoc_spin_orbit; '
+            'call remove_semicore() before adhoc_spin_orbit()'
+        )
 
     # arrays of later steps were built on the full basis
     later_steps = [key for key in LATER_STEP_ARRAYS if key in arry]
     if later_steps:
-        raise RuntimeError('remove_semicore: call it right after pao_hamiltonian(); found arrays '
-                           f'of later steps: {", ".join(later_steps)}')
+        raise RuntimeError(
+            'remove_semicore: call it right after pao_hamiltonian(); found arrays '
+            f'of later steps: {", ".join(later_steps)}'
+        )
 
     # 'basis' is not replicated by doubling_Hamiltonian, so a mismatch means the cell
     # was already enlarged (or the basis metadata is missing)
     if 'basis' not in arry or len(arry['basis']) != attr['nawf']:
-        raise RuntimeError('remove_semicore: the orbital basis does not match nawf; call '
-                           'remove_semicore() after pao_hamiltonian() and before doubling_Hamiltonian()')
+        raise RuntimeError(
+            'remove_semicore: the orbital basis does not match nawf; call '
+            'remove_semicore() after pao_hamiltonian() and before doubling_Hamiltonian()'
+        )
 
 
 def find_semicore_orbitals(
@@ -154,12 +162,17 @@ def find_semicore_orbitals(
     is_semicore = semicore_weight > weight_threshold
 
     # every (species, shell label) must be either fully semicore or fully valence
-    removed_shells = {(orbital['atom'], orbital['label'])
-                      for orbital, semicore in zip(arry['basis'], is_semicore) if semicore}
+    removed_shells = {
+        (orbital['atom'], orbital['label'])
+        for orbital, semicore in zip(arry['basis'], is_semicore)
+        if semicore
+    }
     for orbital, semicore in zip(arry['basis'], is_semicore):
         if ((orbital['atom'], orbital['label']) in removed_shells) != semicore:
-            raise RuntimeError(f'remove_semicore: shell {orbital["atom"]} {orbital["label"]} is only '
-                               f'partially below emin = {emin} eV; change emin')
+            raise RuntimeError(
+                f'remove_semicore: shell {orbital["atom"]} {orbital["label"]} is only '
+                f'partially below emin = {emin} eV; change emin'
+            )
     return is_semicore
 
 
@@ -244,16 +257,22 @@ def project_valence_hamiltonian(
 
             # the nsemicore lowest states must be exactly the ones below emin
             if np.sum(energies < emin) != nsemicore:
-                raise RuntimeError(f'remove_semicore: {np.sum(energies < emin)} states below {emin} eV at '
-                                   f'k-point {ik}, expected {nsemicore}')
+                raise RuntimeError(
+                    f'remove_semicore: {np.sum(energies < emin)} states below {emin} eV at '
+                    f'k-point {ik}, expected {nsemicore}'
+                )
 
             # valence-orbital rows of the states above emin, and their closest unitary
-            left_vectors, singular_values, right_vectors_h = np.linalg.svd(eigenvectors[is_valence, nsemicore:])
+            left_vectors, singular_values, right_vectors_h = np.linalg.svd(
+                eigenvectors[is_valence, nsemicore:]
+            )
             smallest_singular_value = min(smallest_singular_value, singular_values.min())
             valence_unitary = left_vectors @ right_vectors_h
 
             # H_v(k) = Q diag(eps) Q^dagger reproduces the eigenvalues above emin
-            valence_hamiltonian[:, :, ik, ispin] = (valence_unitary * energies[nsemicore:]) @ valence_unitary.conj().T
+            valence_hamiltonian[:, :, ik, ispin] = (
+                valence_unitary * energies[nsemicore:]
+            ) @ valence_unitary.conj().T
     hamiltonian_kspace = None
 
     # back to real space with PAOFLOW's convention, on the same grid
@@ -308,15 +327,24 @@ def update_orbital_metadata(
     nsemicore = int(is_semicore.sum())
 
     # shells removed, as (species, pseudo-wavefunction label)
-    removed_shells = {(orbital['atom'], orbital['label'])
-                      for orbital, semicore in zip(arry['basis'], is_semicore) if semicore}
+    removed_shells = {
+        (orbital['atom'], orbital['label'])
+        for orbital, semicore in zip(arry['basis'], is_semicore)
+        if semicore
+    }
 
     # orbitals per atom: atom of each orbital from its position, then count the valence ones
     if 'naw' in arry:
         atom_positions = np.asarray(arry['tau'], dtype=float)
-        orbital_atom = np.array([np.argmin(np.linalg.norm(atom_positions - np.asarray(orbital['tau']), axis=1))
-                                 for orbital in arry['basis']])
-        arry['naw'] = np.array([int(np.sum(is_valence[orbital_atom == atom])) for atom in range(len(atom_positions))])
+        orbital_atom = np.array(
+            [
+                np.argmin(np.linalg.norm(atom_positions - np.asarray(orbital['tau']), axis=1))
+                for orbital in arry['basis']
+            ]
+        )
+        arry['naw'] = np.array(
+            [int(np.sum(is_valence[orbital_atom == atom])) for atom in range(len(atom_positions))]
+        )
 
     # per-orbital lists and matrices: keep the valence rows/columns
     arry['basis'] = [orbital for orbital, keep in zip(arry['basis'], is_valence) if keep]
@@ -329,7 +357,9 @@ def update_orbital_metadata(
     # per-species shell lists, one entry per pseudo-atomic wavefunction of the UPF file
     lchia_is_separate = 'lchia' in arry and arry['lchia'] is not arry['shells']
     for species, pseudo_file in arry['species']:
-        labels = [wavefunction['label'] for wavefunction in UPF(join(attr['fpath'], pseudo_file)).pswfc]
+        labels = [
+            wavefunction['label'] for wavefunction in UPF(join(attr['fpath'], pseudo_file)).pswfc
+        ]
         keep = [(species, label) not in removed_shells for label in labels]
         arry['shells'][species] = [shell for shell, k in zip(arry['shells'][species], keep) if k]
         if species in arry.get('jchia', {}) and len(arry['jchia'][species]) == len(keep):

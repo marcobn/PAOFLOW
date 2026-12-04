@@ -133,7 +133,9 @@ def supercell_vector_range(
         # largest primitive lattice vector along this direction
         primitive_largest = max(lattice_vector_grid_map(primitive_grid_shape[direction]))
         # supercell vectors that can still hold a primitive hopping
-        largest = 0 if finite_directions[direction] else -(-primitive_largest // repetitions[direction])
+        largest = (
+            0 if finite_directions[direction] else -(-primitive_largest // repetitions[direction])
+        )
         # optional user limit (e.g. 1 for a transport principal layer)
         if max_range[direction] is not None:
             largest = min(largest, int(max_range[direction]))
@@ -195,43 +197,80 @@ def build_supercell_real_space_hamiltonian(
     number_of_cells = int(np.prod(repetitions))
 
     # where each primitive lattice vector is stored (index, weight), per direction
-    primitive_maps = [lattice_vector_grid_map(hamiltonian_real_space.shape[2 + direction])
-                      for direction in range(3)]
+    primitive_maps = [
+        lattice_vector_grid_map(hamiltonian_real_space.shape[2 + direction])
+        for direction in range(3)
+    ]
 
     # supercell vectors kept and their grid index (same R = -i storage convention)
-    largest_vectors = supercell_vector_range(hamiltonian_real_space.shape[2:5], repetitions,
-                                             finite_directions, max_range)
-    supercell_maps = [{vector: (-vector) % (2 * largest + 1) for vector in range(-largest, largest + 1)}
-                      for largest in largest_vectors]
+    largest_vectors = supercell_vector_range(
+        hamiltonian_real_space.shape[2:5], repetitions, finite_directions, max_range
+    )
+    supercell_maps = [
+        {vector: (-vector) % (2 * largest + 1) for vector in range(-largest, largest + 1)}
+        for largest in largest_vectors
+    ]
 
-    supercell_hamiltonian = np.zeros((number_of_cells * nawf, number_of_cells * nawf,
-                                      *(2 * largest + 1 for largest in largest_vectors), nspin),
-                                     dtype=complex)
+    supercell_hamiltonian = np.zeros(
+        (
+            number_of_cells * nawf,
+            number_of_cells * nawf,
+            *(2 * largest + 1 for largest in largest_vectors),
+            nspin,
+        ),
+        dtype=complex,
+    )
 
     # positions of the cells inside the supercell, first direction fastest
-    cell_positions = [(c1, c2, c3) for c3 in range(repetitions[2])
-                      for c2 in range(repetitions[1]) for c1 in range(repetitions[0])]
+    cell_positions = [
+        (c1, c2, c3)
+        for c3 in range(repetitions[2])
+        for c2 in range(repetitions[1])
+        for c1 in range(repetitions[0])
+    ]
 
-    for supercell_vector in itertools.product(*[sorted(vector_map) for vector_map in supercell_maps]):
-        supercell_index = tuple(supercell_maps[direction][supercell_vector[direction]] for direction in range(3))
+    for supercell_vector in itertools.product(
+        *[sorted(vector_map) for vector_map in supercell_maps]
+    ):
+        supercell_index = tuple(
+            supercell_maps[direction][supercell_vector[direction]] for direction in range(3)
+        )
         for row_cell, row_position in enumerate(cell_positions):
             for column_cell, column_position in enumerate(cell_positions):
                 # primitive vector between cell 'row' at 0 and cell 'column' at R'
-                primitive_vector = [repetitions[direction] * supercell_vector[direction]
-                                    + column_position[direction] - row_position[direction]
-                                    for direction in range(3)]
+                primitive_vector = [
+                    repetitions[direction] * supercell_vector[direction]
+                    + column_position[direction]
+                    - row_position[direction]
+                    for direction in range(3)
+                ]
                 # hoppings beyond the primitive grid are zero
-                if not all(primitive_vector[direction] in primitive_maps[direction] for direction in range(3)):
+                if not all(
+                    primitive_vector[direction] in primitive_maps[direction]
+                    for direction in range(3)
+                ):
                     continue
-                primitive_index = tuple(primitive_maps[direction][primitive_vector[direction]][0]
-                                        for direction in range(3))
-                weight = np.prod([primitive_maps[direction][primitive_vector[direction]][1]
-                                  for direction in range(3)])
-                block = hamiltonian_real_space[:, :, primitive_index[0], primitive_index[1], primitive_index[2], :]
-                supercell_hamiltonian[row_cell * nawf:(row_cell + 1) * nawf,
-                                      column_cell * nawf:(column_cell + 1) * nawf,
-                                      supercell_index[0], supercell_index[1], supercell_index[2], :] = \
-                    block if weight == 1.0 else weight * block
+                primitive_index = tuple(
+                    primitive_maps[direction][primitive_vector[direction]][0]
+                    for direction in range(3)
+                )
+                weight = np.prod(
+                    [
+                        primitive_maps[direction][primitive_vector[direction]][1]
+                        for direction in range(3)
+                    ]
+                )
+                block = hamiltonian_real_space[
+                    :, :, primitive_index[0], primitive_index[1], primitive_index[2], :
+                ]
+                supercell_hamiltonian[
+                    row_cell * nawf : (row_cell + 1) * nawf,
+                    column_cell * nawf : (column_cell + 1) * nawf,
+                    supercell_index[0],
+                    supercell_index[1],
+                    supercell_index[2],
+                    :,
+                ] = block if weight == 1.0 else weight * block
     return supercell_hamiltonian
 
 
@@ -265,19 +304,25 @@ def check_supercell_prerequisites(data_controller: 'DataController') -> None:
 
     # the overlaps of a non-orthogonal basis are not carried over
     if 'Sks' in arry or 'SRs' in arry:
-        raise RuntimeError('supercell_Hamiltonian: not implemented for a non-orthogonal basis '
-                           '(overlaps Sks/SRs present, e.g. acbn0 or save_overlaps)')
+        raise RuntimeError(
+            'supercell_Hamiltonian: not implemented for a non-orthogonal basis '
+            '(overlaps Sks/SRs present, e.g. acbn0 or save_overlaps)'
+        )
 
     # arrays of later steps belong to the primitive cell
     later_steps = [key for key in LATER_STEP_ARRAYS if key in arry]
     if later_steps:
-        raise RuntimeError('supercell_Hamiltonian: call it before interpolated_hamiltonian() and the '
-                           'property calculations (found %s)' % ', '.join(later_steps))
+        raise RuntimeError(
+            'supercell_Hamiltonian: call it before interpolated_hamiltonian() and the '
+            'property calculations (found %s)' % ', '.join(later_steps)
+        )
 
     # the orbital count must match the Hamiltonian
     if arry['HRs'].shape[0] != attr['nawf']:
-        raise RuntimeError('supercell_Hamiltonian: HRs has %d orbitals but nawf is %d'
-                           % (arry['HRs'].shape[0], attr['nawf']))
+        raise RuntimeError(
+            'supercell_Hamiltonian: HRs has %d orbitals but nawf is %d'
+            % (arry['HRs'].shape[0], attr['nawf'])
+        )
 
 
 def update_supercell_metadata(
@@ -331,26 +376,34 @@ def update_supercell_metadata(
 
     # translation of every cell (same units as tau, bohr), first direction fastest
     lattice_vectors = arry['a_vectors'] * attr['alat']
-    cell_translations = [c1 * lattice_vectors[0] + c2 * lattice_vectors[1] + c3 * lattice_vectors[2]
-                         for c3 in range(repetitions[2])
-                         for c2 in range(repetitions[1])
-                         for c1 in range(repetitions[0])]
+    cell_translations = [
+        c1 * lattice_vectors[0] + c2 * lattice_vectors[1] + c3 * lattice_vectors[2]
+        for c3 in range(repetitions[2])
+        for c2 in range(repetitions[1])
+        for c1 in range(repetitions[0])
+    ]
 
     # atomic positions: all atoms of cell 0, then cell 1, ...
-    arry['tau'] = np.concatenate([np.asarray(arry['tau'], dtype=float) + translation
-                                  for translation in cell_translations])
+    arry['tau'] = np.concatenate(
+        [np.asarray(arry['tau'], dtype=float) + translation for translation in cell_translations]
+    )
 
     # per-orbital basis descriptions, with the orbital centre translated
     for basis_key in ('basis', 'atomic_basis'):
         if basis_key in arry and arry[basis_key] is not None:
-            arry[basis_key] = [dict(orbital, tau=np.asarray(orbital['tau'], dtype=float) + translation)
-                               for translation in cell_translations for orbital in arry[basis_key]]
+            arry[basis_key] = [
+                dict(orbital, tau=np.asarray(orbital['tau'], dtype=float) + translation)
+                for translation in cell_translations
+                for orbital in arry[basis_key]
+            ]
 
     # orbital-centre distances: rebuilt from the translated centres (or dropped)
     if 'Dnm' in arry:
         if build_distance_matrix:
             # centres relative to orbital 0 (Dnm[n, 0] = tau_n - tau_0), cell by cell
-            centres = np.concatenate([arry['Dnm'][:, 0, :] + translation for translation in cell_translations])
+            centres = np.concatenate(
+                [arry['Dnm'][:, 0, :] + translation for translation in cell_translations]
+            )
             arry['Dnm'] = centres[:, None, :] - centres[None, :, :]
         else:
             del arry['Dnm']
@@ -358,8 +411,9 @@ def update_supercell_metadata(
     # spin and orbital angular-momentum operators: block diagonal over the cells
     for operator in CELL_LOCAL_OPERATORS:
         if operator in arry:
-            arry[operator] = np.array([np.kron(np.eye(number_of_cells), component)
-                                       for component in arry[operator]])
+            arry[operator] = np.array(
+                [np.kron(np.eye(number_of_cells), component) for component in arry[operator]]
+            )
 
     # per-atom and per-shell arrays: one copy per cell (lists stay lists)
     for key in PER_ATOM_ARRAYS + PER_SHELL_ARRAYS:
@@ -378,7 +432,8 @@ def update_supercell_metadata(
         arry['a_vectors'][direction, :] = repetition * arry['a_vectors'][direction, :]
     arry['b_vectors'] = np.linalg.inv(arry['a_vectors']).T
     attr['omega'] = attr['alat'] ** 3 * arry['a_vectors'][0, :].dot(
-        np.cross(arry['a_vectors'][1, :], arry['a_vectors'][2, :]))
+        np.cross(arry['a_vectors'][1, :], arry['a_vectors'][2, :])
+    )
 
     # extensive counts: orbitals, atoms, electrons and bands scale with the number of cells
     for key in ('nawf', 'natoms', 'nelec', 'nbnds', 'bnd'):
@@ -425,8 +480,14 @@ def update_supercell_k_grid(data_controller: 'DataController') -> None:
     get_K_grid_fft(data_controller)
 
     # explicit k points of the grid, in the order of numpy's fftn
-    crystal_kpoints = np.array([[i / grid1, j / grid2, l / grid3]
-                                for i in range(grid1) for j in range(grid2) for l in range(grid3)])
+    crystal_kpoints = np.array(
+        [
+            [i / grid1, j / grid2, l / grid3]
+            for i in range(grid1)
+            for j in range(grid2)
+            for l in range(grid3)
+        ]
+    )
     arry['kpnts'] = crystal_kpoints @ arry['b_vectors']
     arry['kpnts_wght'] = np.full(attr['nkpnts'], 1.0 / attr['nkpnts'])
 

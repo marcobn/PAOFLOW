@@ -55,7 +55,7 @@ from os.path import join
 
 import numpy as np
 
-from .do_mirror_chern import _orbital, fractional_coords, read_hr
+from .do_mirror_chern import _orbital, read_hr
 
 
 # --------------------------------------------------------------------------- #
@@ -78,31 +78,49 @@ def build_Lz(labels, channels=None):
         for a p-band material, d for a transition metal) removes that artifact and
         makes C_L basis-robust -- see the blue-phosphorene note in the module doc.
     """
-    ell = {"s": "s", "pz": "p", "px": "p", "py": "p",
-           "dz2": "d", "dzx": "d", "dzy": "d", "dyz": "d", "dx2-y2": "d", "dxy": "d"}
+    ell = {
+        's': 's',
+        'pz': 'p',
+        'px': 'p',
+        'py': 'p',
+        'dz2': 'd',
+        'dzx': 'd',
+        'dzy': 'd',
+        'dyz': 'd',
+        'dx2-y2': 'd',
+        'dxy': 'd',
+    }
     keep = None if channels is None else set(channels)
+
     def inc(nm):
         return keep is None or ell.get(nm) in keep
+
     norb = len(labels) // 2
     names = [_orbital(l) for l in labels[:norb]]
     Lo = np.zeros((norb, norb), dtype=complex)
     i = 0
     while i < norb:
         nm = names[i]
-        if nm in ("s", "pz", "dz2"):
-            i += 1                                    # m = 0
-        elif nm == "px":                              # (p_x, p_y): |m| = 1
-            if inc(nm): Lo[i+1, i] = 1j; Lo[i, i+1] = -1j
+        if nm in ('s', 'pz', 'dz2'):
+            i += 1  # m = 0
+        elif nm == 'px':  # (p_x, p_y): |m| = 1
+            if inc(nm):
+                Lo[i + 1, i] = 1j
+                Lo[i, i + 1] = -1j
             i += 2
-        elif nm == "dzx":                             # (d_xz, d_yz): |m| = 1
-            if inc(nm): Lo[i+1, i] = 1j; Lo[i, i+1] = -1j
+        elif nm == 'dzx':  # (d_xz, d_yz): |m| = 1
+            if inc(nm):
+                Lo[i + 1, i] = 1j
+                Lo[i, i + 1] = -1j
             i += 2
-        elif nm == "dx2-y2":                          # (d_x2-y2, d_xy): |m| = 2
-            if inc(nm): Lo[i+1, i] = 2j; Lo[i, i+1] = -2j
+        elif nm == 'dx2-y2':  # (d_x2-y2, d_xy): |m| = 2
+            if inc(nm):
+                Lo[i + 1, i] = 2j
+                Lo[i, i + 1] = -2j
             i += 2
         else:
-            raise ValueError("unexpected orbital %r" % nm)
-    Lz = np.zeros((2*norb, 2*norb), dtype=complex)
+            raise ValueError('unexpected orbital %r' % nm)
+    Lz = np.zeros((2 * norb, 2 * norb), dtype=complex)
     Lz[:norb, :norb] = Lo
     Lz[norb:, norb:] = Lo
     return Lz
@@ -124,7 +142,7 @@ def build_Sz(labels):
 def _Hk(H, R_list, kf, nawf):
     M = np.zeros((nawf, nawf), dtype=complex)
     for R in R_list:
-        M += np.exp(2j*np.pi*(kf[0]*R[0] + kf[1]*R[1])) * H[R]
+        M += np.exp(2j * np.pi * (kf[0] * R[0] + kf[1] * R[1])) * H[R]
     return M
 
 
@@ -133,9 +151,9 @@ def _feature_states(Hm, Lz, nocc):
     Psi with columns = feature Bloch states ordered by feature eigenvalue)."""
     w, V = np.linalg.eigh(Hm)
     Vo = V[:, :nocc]
-    Lfeat = Vo.conj().T @ Lz @ Vo                     # nocc x nocc, Hermitian
-    fw, fV = np.linalg.eigh(Lfeat)                    # ascending feature eigenvalues
-    return fw, Vo @ fV                                # Psi = V_occ @ (feature vecs)
+    Lfeat = Vo.conj().T @ Lz @ Vo  # nocc x nocc, Hermitian
+    fw, fV = np.linalg.eigh(Lfeat)  # ascending feature eigenvalues
+    return fw, Vo @ fV  # Psi = V_occ @ (feature vecs)
 
 
 def _fhs_chern(psi_mesh, cols, nk):
@@ -145,25 +163,26 @@ def _fhs_chern(psi_mesh, cols, nk):
     for i in range(nk):
         for j in range(nk):
             A = psi_mesh[i][j][:, cols]
-            dx = np.linalg.det(A.conj().T @ psi_mesh[(i+1) % nk][j][:, cols])
-            dy = np.linalg.det(A.conj().T @ psi_mesh[i][(j+1) % nk][:, cols])
+            dx = np.linalg.det(A.conj().T @ psi_mesh[(i + 1) % nk][j][:, cols])
+            dy = np.linalg.det(A.conj().T @ psi_mesh[i][(j + 1) % nk][:, cols])
             Ux[i, j] = dx / abs(dx)
             Uy[i, j] = dy / abs(dy)
     C = 0.0
     for i in range(nk):
         for j in range(nk):
-            C += np.angle(Ux[i, j] * Uy[(i+1) % nk, j]
-                          * np.conj(Ux[i, (j+1) % nk]) * np.conj(Uy[i, j]))
-    return C / (2*np.pi)
+            C += np.angle(
+                Ux[i, j] * Uy[(i + 1) % nk, j] * np.conj(Ux[i, (j + 1) % nk]) * np.conj(Uy[i, j])
+            )
+    return C / (2 * np.pi)
 
 
 def _feature_mesh(H, R_list, nk, nawf, nocc, Op):
     """Feature eigenvalues + feature Bloch states of P Op P on the nk x nk mesh."""
-    psi = [[None]*nk for _ in range(nk)]
+    psi = [[None] * nk for _ in range(nk)]
     feig = np.empty((nk, nk, nocc))
     for i in range(nk):
         for j in range(nk):
-            fw, P = _feature_states(_Hk(H, R_list, [i/nk, j/nk], nawf), Op, nocc)
+            fw, P = _feature_states(_Hk(H, R_list, [i / nk, j / nk], nawf), Op, nocc)
             feig[i, j] = fw
             psi[i][j] = P
     return feig, psi
@@ -172,7 +191,7 @@ def _feature_mesh(H, R_list, nk, nawf, nocc, Op):
 def _split_sectors(feig, op, gap_tol, n_sectors, nocc):
     """Split the feature spectrum into sectors; return (ranges, gapped, feature_gap).
     op='S' -> Prodan sign split at eigenvalue 0; op='L' -> band-index gap split."""
-    if op == "S":
+    if op == 'S':
         npos_all = (feig > 0).sum(axis=2)
         npos = int(npos_all[0, 0])
         pos = np.where(feig > 0, feig, np.inf).min(axis=2)
@@ -182,14 +201,20 @@ def _split_sectors(feig, op, gap_tol, n_sectors, nocc):
         gapped = bool(const and 0 < npos < nocc and spin_gap > gap_tol)
         ranges = [(0, nocc - npos), (nocc - npos, nocc)] if gapped else [(0, nocc)]
         return ranges, gapped, (spin_gap if const else 0.0)
-    band_gap = np.array([(feig[:, :, b+1] - feig[:, :, b]).min() for b in range(nocc-1)])
-    if n_sectors == "auto":
-        bounds = [b for b in range(nocc-1) if band_gap[b] > gap_tol]
+    band_gap = np.array([(feig[:, :, b + 1] - feig[:, :, b]).min() for b in range(nocc - 1)])
+    if n_sectors == 'auto':
+        bounds = [b for b in range(nocc - 1) if band_gap[b] > gap_tol]
     else:
-        bounds = sorted(list(np.argsort(band_gap)[-(int(n_sectors)-1):])) if int(n_sectors) > 1 else []
-    edges = [0] + [b+1 for b in bounds] + [nocc]
-    ranges = [(edges[s], edges[s+1]) for s in range(len(edges)-1)]
-    gapped = bool(len(ranges) > 1 and (min([band_gap[b] for b in bounds]) > gap_tol if bounds else False))
+        bounds = (
+            sorted(list(np.argsort(band_gap)[-(int(n_sectors) - 1) :]))
+            if int(n_sectors) > 1
+            else []
+        )
+    edges = [0] + [b + 1 for b in bounds] + [nocc]
+    ranges = [(edges[s], edges[s + 1]) for s in range(len(edges) - 1)]
+    gapped = bool(
+        len(ranges) > 1 and (min([band_gap[b] for b in bounds]) > gap_tol if bounds else False)
+    )
     feature_gap = float(min([band_gap[b] for b in bounds])) if bounds else 0.0
     return ranges, gapped, feature_gap
 
@@ -206,28 +231,39 @@ def _auto_channel_candidates(H, R_list, nawf, nocc, labels, nkc=10, ratio_thresh
     Returns (candidates, w_p, w_d) with candidates a list of channel-lists.
     """
     names = [_orbital(l) for l in labels]
-    mmask = {"p": np.array([n in ("px", "py") for n in names]),
-             "d": np.array([n in ("dzx", "dzy", "dyz", "dx2-y2", "dxy") for n in names])}
+    mmask = {
+        'p': np.array([n in ('px', 'py') for n in names]),
+        'd': np.array([n in ('dzx', 'dzy', 'dyz', 'dx2-y2', 'dxy') for n in names]),
+    }
     bestE, bw = -np.inf, None
     for i in range(nkc):
         for j in range(nkc):
-            w, V = np.linalg.eigh(_Hk(H, R_list, [i/nkc, j/nkc], nawf))
-            if w[nocc-1] > bestE:
-                bestE = w[nocc-1]; bw = np.abs(V[:, nocc-1])**2
-    wp, wd = float(bw[mmask["p"]].sum()), float(bw[mmask["d"]].sum())
-    dom, other = ("d", "p") if wd >= wp else ("p", "d")
+            w, V = np.linalg.eigh(_Hk(H, R_list, [i / nkc, j / nkc], nawf))
+            if w[nocc - 1] > bestE:
+                bestE = w[nocc - 1]
+                bw = np.abs(V[:, nocc - 1]) ** 2
+    wp, wd = float(bw[mmask['p']].sum()), float(bw[mmask['d']].sum())
+    dom, other = ('d', 'p') if wd >= wp else ('p', 'd')
     ratio = max(wp, wd) / max(min(wp, wd), 1e-3)
-    if ratio > ratio_thresh:                       # one shell clearly dominates
+    if ratio > ratio_thresh:  # one shell clearly dominates
         candidates = [[dom], [dom, other], [other]]
-    else:                                          # genuine p-d hybrid -> use both
+    else:  # genuine p-d hybrid -> use both
         candidates = [[dom, other], [dom], [other]]
     return candidates, wp, wd
 
 
 # --------------------------------------------------------------------------- #
-def do_orbital_chern(data_controller, nbnd_occ="auto", nk=24, gap_tol=0.1,
-                     n_sectors="auto", is_lm=False, verbose=True, operator="L",
-                     lz_channels=None):
+def do_orbital_chern(
+    data_controller,
+    nbnd_occ='auto',
+    nk=24,
+    gap_tol=0.1,
+    n_sectors='auto',
+    is_lm=False,
+    verbose=True,
+    operator='L',
+    lz_channels=None,
+):
     """Feature-spectrum Chern number of P Op P (see module docstring).
 
     With ``operator='L'`` this is the orbital Chern number C_L; with
@@ -260,84 +296,114 @@ def do_orbital_chern(data_controller, nbnd_occ="auto", nk=24, gap_tol=0.1,
     comm = MPI.COMM_WORLD
     rank = comm.Get_rank()
     op = str(operator).upper()
-    if op not in ("L", "S"):
+    if op not in ('L', 'S'):
         raise ValueError("operator must be 'L' or 'S', got %r" % operator)
-    oplab, clab, tag = (("L_z", "C_L", "orbital_chern") if op == "L"
-                        else ("S_z", "C_s", "spin_chern"))
+    oplab, clab, tag = (
+        ('L_z', 'C_L', 'orbital_chern') if op == 'L' else ('S_z', 'C_s', 'spin_chern')
+    )
     arry, attr = data_controller.data_dicts()
-    if not attr.get("dftSO", False):
-        raise RuntimeError("orbital_chern_number requires a fully-relativistic (dftSO) run.")
-    nelec = int(round(attr["nelec"]))
-    nocc = nelec if nbnd_occ == "auto" else int(nbnd_occ)
+    if not attr.get('dftSO', False):
+        raise RuntimeError('orbital_chern_number requires a fully-relativistic (dftSO) run.')
+    nelec = int(round(attr['nelec']))
+    nocc = nelec if nbnd_occ == 'auto' else int(nbnd_occ)
 
     if not is_lm:
-        stash = {k: np.copy(arry[k]) for k in ("HRs", "Hks") if k in arry}
-        stash_basis = arry.get("basis")
+        stash = {k: np.copy(arry[k]) for k in ('HRs', 'Hks') if k in arry}
+        stash_basis = arry.get('basis')
         j_to_lm_hamiltonian(data_controller)
     labels = lm_basis_labels(data_controller)
-    fname = "orbital_chern_lm_HRs.dat"
+    fname = 'orbital_chern_lm_HRs.dat'
     data_controller.write_HRs(fname)
     if not is_lm:
         for k, v in stash.items():
             arry[k] = v
         if stash_basis is not None:
-            arry["basis"] = stash_basis
+            arry['basis'] = stash_basis
 
-    out = dict(C_L=None, C_s=None, nu=None, operator=op, lz_channels=None,
-               C_plus=None, C_minus=None, sector_cherns=None, sector_means=None,
-               sector_sizes=None, n_sectors=None, feature_gap=None, feature_range=None,
-               C_total=None, nocc=nocc, nk=nk, gapped=None)
+    out = dict(
+        C_L=None,
+        C_s=None,
+        nu=None,
+        operator=op,
+        lz_channels=None,
+        C_plus=None,
+        C_minus=None,
+        sector_cherns=None,
+        sector_means=None,
+        sector_sizes=None,
+        n_sectors=None,
+        feature_gap=None,
+        feature_range=None,
+        C_total=None,
+        nocc=nocc,
+        nk=nk,
+        gapped=None,
+    )
     if rank != 0:
         return comm.bcast(None, root=0)
 
-    num_wann, R_list, degen, H = read_hr(join(attr["opath"], fname))
+    num_wann, R_list, degen, H = read_hr(join(attr['opath'], fname))
     nawf = num_wann
 
     # --- build the feature operator and split the spectrum into sectors -------
-    auto = (op == "L" and isinstance(lz_channels, str) and lz_channels.lower() == "auto")
+    auto = op == 'L' and isinstance(lz_channels, str) and lz_channels.lower() == 'auto'
     if auto:
         cands, wp, wd = _auto_channel_candidates(H, R_list, nawf, nocc, labels)
         if verbose:
-            print("%s: auto L_z -- VBM |m|>=1 weight p=%.2f d=%.2f -> candidates %s"
-                  % (tag, wp, wd, cands))
+            print(
+                '%s: auto L_z -- VBM |m|>=1 weight p=%.2f d=%.2f -> candidates %s'
+                % (tag, wp, wd, cands)
+            )
         chosen, feig, psi, ranges, gapped, fgap = cands[0], None, None, None, False, 0.0
         for ch in cands:
             Op = build_Lz(labels, channels=ch)
             feig_c, psi_c = _feature_mesh(H, R_list, nk, nawf, nocc, Op)
             ranges_c, gapped_c, fgap_c = _split_sectors(feig_c, op, gap_tol, n_sectors, nocc)
-            if psi is None or gapped_c:            # keep first candidate, prefer gapped
-                chosen, feig, psi, ranges, gapped, fgap = ch, feig_c, psi_c, ranges_c, gapped_c, fgap_c
+            if psi is None or gapped_c:  # keep first candidate, prefer gapped
+                chosen, feig, psi, ranges, gapped, fgap = (
+                    ch,
+                    feig_c,
+                    psi_c,
+                    ranges_c,
+                    gapped_c,
+                    fgap_c,
+                )
             if gapped_c:
                 break
-        out["lz_channels"] = list(chosen)
+        out['lz_channels'] = list(chosen)
         if verbose:
-            print("%s: auto selected channels=%s (gapped=%s)" % (tag, list(chosen), gapped))
+            print('%s: auto selected channels=%s (gapped=%s)' % (tag, list(chosen), gapped))
     else:
-        Op = build_Lz(labels, channels=lz_channels) if op == "L" else build_Sz(labels)
-        if op == "L":
-            out["lz_channels"] = list(lz_channels) if lz_channels is not None else None
+        Op = build_Lz(labels, channels=lz_channels) if op == 'L' else build_Sz(labels)
+        if op == 'L':
+            out['lz_channels'] = list(lz_channels) if lz_channels is not None else None
             if verbose and lz_channels is not None:
-                print("%s: L_z restricted to channels %s (valence-shell orbital moment)"
-                      % (tag, tuple(lz_channels)))
+                print(
+                    '%s: L_z restricted to channels %s (valence-shell orbital moment)'
+                    % (tag, tuple(lz_channels))
+                )
         feig, psi = _feature_mesh(H, R_list, nk, nawf, nocc, Op)
         ranges, gapped, fgap = _split_sectors(feig, op, gap_tol, n_sectors, nocc)
 
     fmin, fmax = feig.min(), feig.max()
-    out["feature_range"] = (float(fmin), float(fmax))
-    out["feature_gap"] = fgap
-    out["gapped"] = gapped
-    out["n_sectors"] = len(ranges)
-    out["sector_sizes"] = [hi - lo for lo, hi in ranges]
+    out['feature_range'] = (float(fmin), float(fmax))
+    out['feature_gap'] = fgap
+    out['gapped'] = gapped
+    out['n_sectors'] = len(ranges)
+    out['sector_sizes'] = [hi - lo for lo, hi in ranges]
 
     if verbose:
-        print("%s: nocc=%d, %s-feature spectrum in [%.3f, %.3f], "
-              "%d sector(s) sizes=%s (min inter-sector gap=%.3f)"
-              % (tag, nocc, oplab, fmin, fmax, len(ranges), out["sector_sizes"], out["feature_gap"]))
+        print(
+            '%s: nocc=%d, %s-feature spectrum in [%.3f, %.3f], '
+            '%d sector(s) sizes=%s (min inter-sector gap=%.3f)'
+            % (tag, nocc, oplab, fmin, fmax, len(ranges), out['sector_sizes'], out['feature_gap'])
+        )
     if len(ranges) < 2:
         if verbose:
-            print("%s: feature spectrum not gapped (need >=2 sectors) -> "
-                  "%s undefined; lower gap_tol or check the %s character."
-                  % (tag, clab, oplab))
+            print(
+                '%s: feature spectrum not gapped (need >=2 sectors) -> '
+                '%s undefined; lower gap_tol or check the %s character.' % (tag, clab, oplab)
+            )
         return comm.bcast(out, root=0)
 
     # --- FHS Chern of each sector --------------------------------------------
@@ -346,9 +412,9 @@ def do_orbital_chern(data_controller, nbnd_occ="auto", nk=24, gap_tol=0.1,
         cols = np.arange(lo, hi)
         cherns.append(float(round(_fhs_chern(psi, cols, nk), 3)))
         means.append(float(feig[:, :, lo:hi].mean()))
-    out["sector_cherns"] = cherns
-    out["sector_means"] = [round(m, 3) for m in means]
-    out["C_total"] = float(sum(cherns))
+    out['sector_cherns'] = cherns
+    out['sector_means'] = [round(m, 3) for m in means]
+    out['C_total'] = float(sum(cherns))
     # C = (C^+ - C^-)/2 with C^+ (C^-) the summed Chern of ALL sectors of positive
     # (negative) <Op> -- for a multi-|m| spectrum the topological sectors need not be
     # the outermost, so sum over the Op sign rather than the extreme sector.  For S_z
@@ -356,17 +422,19 @@ def do_orbital_chern(data_controller, nbnd_occ="auto", nk=24, gap_tol=0.1,
     mtol = 0.1
     Cp = float(sum(c for c, m in zip(cherns, means) if m > mtol))
     Cm = float(sum(c for c, m in zip(cherns, means) if m < -mtol))
-    out["C_plus"], out["C_minus"] = Cp, Cm
+    out['C_plus'], out['C_minus'] = Cp, Cm
     C = 0.5 * (Cp - Cm)
     out[clab] = C
-    if op == "S":
-        out["nu"] = int(round(C)) % 2
+    if op == 'S':
+        out['nu'] = int(round(C)) % 2
 
     if verbose:
         for (lo, hi), c, m in zip(ranges, cherns, means):
-            print("%s:   sector <%s>~%+.2f  (%d bands)  C^mu=%+.3f" % (tag, oplab, m, hi-lo, c))
-        extra = " -> Z2 nu=%d" % out["nu"] if op == "S" else ""
-        print("%s: C+=%.3f C-=%.3f (summed over %s sign),  "
-              "%s=(C+ - C-)/2=%+.3f  [C_total=%.3f ~0]%s"
-              % (tag, Cp, Cm, oplab, clab, C, out["C_total"], extra))
+            print('%s:   sector <%s>~%+.2f  (%d bands)  C^mu=%+.3f' % (tag, oplab, m, hi - lo, c))
+        extra = ' -> Z2 nu=%d' % out['nu'] if op == 'S' else ''
+        print(
+            '%s: C+=%.3f C-=%.3f (summed over %s sign),  '
+            '%s=(C+ - C-)/2=%+.3f  [C_total=%.3f ~0]%s'
+            % (tag, Cp, Cm, oplab, clab, C, out['C_total'], extra)
+        )
     return comm.bcast(out, root=0)
