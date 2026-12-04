@@ -3416,8 +3416,16 @@ class PAOFLOW:
             attr['adhoc_SO'] = adhoc_SO
 
         try:
+            # L of the real harmonics of every shell (Condon-Shortley signs, the convention of
+            # the PAO basis and of adhoc_spin_orbit; see docs/internals/soc-conventions.md)
             if attr['adhoc_SO'] == True:
                 orb_list, atom_indices = build_orb_list_and_indices(arrays['orb_atom'])
+                if 2 * len(orb_list) != attr['nawf']:
+                    raise ValueError(
+                        'orbital_operator: %d labelled orbitals for %d spinor orbitals (call it '
+                        'at the base cell, before doubling_Hamiltonian)'
+                        % (len(orb_list), attr['nawf'])
+                    )
                 arrays['Lj'] = np.zeros((3, attr['nawf'], attr['nawf']), dtype=complex)
 
                 for spol in range(3):
@@ -3434,8 +3442,7 @@ class PAOFLOW:
                 orb_list, atom_indices = build_orb_list_and_indices(arrays['orb_atom'])
                 if len(orb_list) != attr['nawf']:
                     raise ValueError(
-                        'orbital_operator: the shells of %s have no real-harmonic table '
-                        '(%d of %d orbitals labelled)'
+                        'orbital_operator: the shells of %s give %d orbitals, the Hamiltonian %d'
                         % (arrays['atoms'], len(orb_list), attr['nawf'])
                     )
                 arrays['Lj'] = np.zeros((3, attr['nawf'], attr['nawf']), dtype=complex)

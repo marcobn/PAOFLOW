@@ -15,6 +15,22 @@
 # in the root directory of the present distribution,
 # or http://www.gnu.org/copyleft/gpl.txt .
 #
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+import numpy as np
+from numpy.typing import NDArray
+
+# Real-harmonic labels of a scalar PAO shell, in QE order (m = 0, then cos/sin pairs).
+REAL_HARMONIC_LABELS = {
+    0: ('s',),
+    1: ('p_z', 'p_x', 'p_y'),
+    2: ('d_3z2_r2', 'd_zx', 'd_yz', 'd_x2_y2', 'd_xy'),
+    3: ('f_z3', 'f_xz2', 'f_yz2', 'f_z_x2_y2', 'f_xyz', 'f_x_x2_3y2', 'f_y_3x2_y2'),
+}
+
+
 # Contructs the Total Angular Momentum Matrices
 def j_matrix(data_controller, spol):
     import numpy as np
@@ -111,68 +127,133 @@ def build_orb_list_and_indices(orb):
     return orb_list, atom_indices
 
 
-def build_L_from_orb(orb, pol):
-    import numpy as np
+def orbital_labels(shells: Sequence[int]) -> list[str]:
+    """Real-harmonic labels of one atom's scalar PAO orbitals, shell by shell.
 
-    orb_list, atom_indices = build_orb_list_and_indices(orb)
-    n = len(orb_list)
-    L = np.zeros((n, n), dtype=complex)
+    Parameters
+    ----------
+    shells : sequence of int
+        Angular momentum of each shell of the atom, in basis order.
 
-    for idx, (atom, orb_at) in enumerate(orb):
-        start, _ = atom_indices[idx]
-        for i in range(len(orb_at)):
-            for j in range(len(orb_at)):
-                ii = start + i
-                jj = start + j
+    Returns
+    -------
+    list of str
+        ``2l + 1`` labels per shell in the QE order of :data:`REAL_HARMONIC_LABELS`; a shell with
+        ``l > 3`` gets ``'l<l>_<index>'``.
+    """
+    labels = []
+    for angular_momentum in shells:
+        angular_momentum = int(angular_momentum)
+        labels.extend(
+            REAL_HARMONIC_LABELS.get(
+                angular_momentum,
+                tuple(f'l{angular_momentum}_{k}' for k in range(2 * angular_momentum + 1)),
+            )
+        )
+    return labels
 
-                if pol == 0:  # Lx
-                    if orb_at[i] == 'p_y' and orb_at[j] == 'p_z':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'p_z' and orb_at[j] == 'p_y':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_3z2_r2':
-                        L[ii, jj] = -np.sqrt(3) * 1.0j
-                    if orb_at[i] == 'd_3z2_r2' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = np.sqrt(3) * 1.0j
 
-                elif pol == 1:  # Ly
-                    if orb_at[i] == 'p_x' and orb_at[j] == 'p_z':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'p_z' and orb_at[j] == 'p_x':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_3z2_r2' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = -np.sqrt(3) * 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_3z2_r2':
-                        L[ii, jj] = np.sqrt(3) * 1.0j
+def orbital_angular_momentum_matrices(
+    atoms: Sequence[str], shells: Mapping[str, Sequence[int]]
+) -> NDArray[np.complex128]:
+    """Orbital angular momentum :math:`(L_x, L_y, L_z)` of a scalar PAO basis (units of hbar).
 
-                elif pol == 2:  # Lz
-                    if orb_at[i] == 'p_x' and orb_at[j] == 'p_y':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'p_y' and orb_at[j] == 'p_x':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = 2.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = -2.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = -1.0j
+    Parameters
+    ----------
+    atoms : sequence of str
+        Species of every atom, in basis order.
+    shells : mapping of str to sequence of int
+        Angular momentum of each shell of every species, in basis order.
 
-    return L, len(orb_list)
+    Returns
+    -------
+    NDArray[np.complex128], shape ``(3, norb, norb)``
+        Block diagonal in atom and shell; ``norb`` is :math:`\sum (2l + 1)` over all shells.
+
+    Raises
+    ------
+    NotImplementedError
+        For a shell with ``l > 3``.
+
+    Notes
+    -----
+    Each shell block is :func:`~PAOFLOW.hamiltonian.do_spin_orbit._angular_momentum_matrices`,
+    the matrices of the real harmonics of ``calc_ylmg`` (and QE's ``ylmr2``), which carry the
+    Condon-Shortley sign (:math:`p_x \propto -x`, :math:`d_{zx} \propto -zx`, ...), so that
+
+    .. math::
+
+        H_{\rm SOC} = \lambda\, \mathbf L \cdot \mathbf S
+
+    is the term ``adhoc_spin_orbit`` adds. See ``docs/internals/soc-conventions.md``.
+    """
+    from ..hamiltonian.do_spin_orbit import _angular_momentum_matrices
+
+    blocks = [
+        _angular_momentum_matrices(int(angular_momentum))
+        for species in atoms
+        for angular_momentum in shells[species]
+    ]
+    norb = sum(block[0].shape[0] for block in blocks)
+    angular_momentum_operator = np.zeros((3, norb, norb), dtype=complex)
+    start = 0
+    for block in blocks:
+        size = block[0].shape[0]
+        for component in range(3):
+            angular_momentum_operator[component, start : start + size, start : start + size] = (
+                block[component]
+            )
+        start += size
+    return angular_momentum_operator
+
+
+def _shells_from_labels(labels: Sequence[str]) -> list[int]:
+    """Split one atom's orbital labels into shells (QE order within each shell)."""
+    shells, position = [], 0
+    while position < len(labels):
+        for angular_momentum, shell_labels in REAL_HARMONIC_LABELS.items():
+            if tuple(labels[position : position + len(shell_labels)]) == shell_labels:
+                shells.append(angular_momentum)
+                position += len(shell_labels)
+                break
+        else:
+            raise ValueError(
+                'orbital labels %s are not whole shells in the order %s'
+                % (list(labels), list(REAL_HARMONIC_LABELS.values()))
+            )
+    return shells
+
+
+def build_L_from_orb(
+    orb: Sequence[tuple[str, Sequence[str]]], pol: int
+) -> tuple[NDArray[np.complex128], int]:
+    """One Cartesian component of :math:`\mathbf L` from per-atom orbital labels (``orb_atom``).
+
+    Parameters
+    ----------
+    orb : sequence of (str, sequence of str)
+        ``(species, labels)`` of every atom, the labels of :func:`orbital_labels`.
+    pol : int
+        Component: ``0``, ``1``, ``2`` for x, y, z.
+
+    Returns
+    -------
+    L : NDArray[np.complex128], shape ``(norb, norb)``
+        The component, as :func:`orbital_angular_momentum_matrices`.
+    norb : int
+        Number of orbitals.
+
+    Raises
+    ------
+    ValueError
+        If the labels of an atom are not whole shells in QE order.
+
+    Notes
+    -----
+    Until 4 Dec 2026 this was a hand-written table with :math:`L_x, L_y` of the opposite sign
+    (real harmonics without the Condon-Shortley sign) and no f shells.
+    """
+    atoms = [str(index) for index in range(len(orb))]
+    shells = {str(index): _shells_from_labels(labels) for index, (_, labels) in enumerate(orb)}
+    angular_momentum_operator = orbital_angular_momentum_matrices(atoms, shells)
+    return angular_momentum_operator[pol], angular_momentum_operator.shape[1]

@@ -433,6 +433,8 @@ class DataController:
         """
         import numpy as np
 
+        from .topology.j_matrix import orbital_labels
+
         arry, attr = self.data_dicts()
 
         orb = []
@@ -468,65 +470,27 @@ class DataController:
                 if shells_i == [0]:
                     naw.append(1)
                     orb.append('s')
-                    orb_atom.append(['s'])
                 elif shells_i == [0, 1]:
                     naw.append(4)
                     orb.append('sp')
-                    orb_atom.append(['s', 'p_z', 'p_x', 'p_y'])
                 elif shells_i == [0, 1, 2]:
                     naw.append(9)
                     orb.append('spd')
-                    orb_atom.append(
-                        ['s', 'p_z', 'p_x', 'p_y', 'd_3z2_r2', 'd_zx', 'd_yz', 'd_x2_y2', 'd_xy']
-                    )
                 elif shells_i == [1, 0]:
                     naw.append(4)
                     orb.append('ps')
-                    orb_atom.append(['p_z', 'p_x', 'p_y', 's'])
                 elif shells_i == [0, 0, 1, 2]:
                     naw.append(10)
                     orb.append('sspd')
-                    orb_atom.append(
-                        [
-                            's',
-                            's',
-                            'p_z',
-                            'p_x',
-                            'p_y',
-                            'd_3z2_r2',
-                            'd_zx',
-                            'd_yz',
-                            'd_x2_y2',
-                            'd_xy',
-                        ]
-                    )
                 elif shells_i == [0, 1, 2, 0]:
                     naw.append(10)
                     orb.append('spds')
                 elif shells_i == [0, 0, 1]:
                     naw.append(5)
                     orb.append('ssp')
-                    orb_atom.append(['s', 's', 'p_z', 'p_x', 'p_y'])
                 elif shells_i == [0, 0, 1, 1, 2]:
                     naw.append(13)
                     orb.append('ssppd')
-                    orb_atom.append(
-                        [
-                            's',
-                            's',
-                            'p_z',
-                            'p_x',
-                            'p_y',
-                            'p_z',
-                            'p_x',
-                            'p_y',
-                            'd_3z2_r2',
-                            'd_zx',
-                            'd_yz',
-                            'd_x2_y2',
-                            'd_xy',
-                        ]
-                    )
                 else:
                     matched = False
                 if not matched:
@@ -536,6 +500,8 @@ class DataController:
                     # naw is sum_{shells} (2l+1).
                     naw.append(sum(2 * int(l) + 1 for l in shells_i))
                     orb.append('generic')
+                # real-harmonic labels for every layout (spds and generic included)
+                orb_atom.append(orbital_labels(shells_i))
             arry['orb_pseudo'] = orb
             arry['naw'] = np.array(naw)
             arry['orb_atom'] = [(a, o) for a, o in zip(arry['atoms'], orb_atom)]

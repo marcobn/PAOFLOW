@@ -14,6 +14,7 @@ Both used conventions that disagree with the orbital basis PAOFLOW Hamiltonians 
 | `j_to_lm_hamiltonian` | Hand-written U_p, U_d mix the j = l−½ and j = l+½ states of equal m_j | Eigenvalues are correct, but spin and orbital character are scrambled within each shell. | U_l is generated from QE's own construction (l = 0–3). |
 | L matrices (`_angular_momentum_matrices`, hardcoded `soc_<l>_<layout>` kernels) | L_x, L_y have the opposite sign to the basis | The added term is λ(−L_xS_x − L_yS_y + L_zS_z): true L·S with the spin frame rotated by π about z, i.e. M effectively rotated by π about z. Energies are unchanged for M ∥ z or in-plane; in-plane DMI and J_xz, J_yz have the wrong sign. | L is built in the QE real basis; every layout uses `build_generic_soc`. |
 | Hardcoded d kernels of the `spd`, `sspd`, `ssppd` layouts | Missing Hermitian-conjugate entries | Non-Hermitian SOC term for θ ≠ 0 | Replaced by `build_generic_soc` (above). Upstream also rebuilt these kernels from the shell block (16 Nov 2026, `_placed_shell_block`, at φ + π). |
+| Orbital angular momentum `Lj` of scalar and ad hoc SOC bases (`build_L_from_orb`) | Hand-written table with the same L_x, L_y sign as Bug 2; no f shells; no `orb_atom` entry for `spds` and generic layouts | In-plane components of every orbital observable have the wrong sign; f orbitals get L = 0; the labels of the atoms after an `spds`/generic atom are shifted | `Lj` is built per shell from `_angular_momentum_matrices` (Bug 3). |
 
 ## Root cause
 
@@ -159,6 +160,28 @@ The fixed values are also close to free-atom values.
 - The hardcoded kernels remain in the file for reference only.
 - The `ssp` layout still gets no SOC on its p shell, as before. This is unchanged on purpose; flagged for review.
 
+## Bug 3: sign of L_x, L_y in the orbital operator `Lj` (4 Dec 2026)
+
+`orbital_operator` builds `Lj` in three ways:
+
+- **Fully relativistic** (`dftSO` without `adhoc_SO`): L = J − S in the |j, m_j⟩ basis, from `j_matrix` and `clebsch_gordan`. For l = 0–3, J, S and J − S equal U_l† (·) U_l of the operators in the real-harmonic × spin basis, with the `U_l_QE` above. **Correct**; unchanged.
+- **Scalar** (no SOC) and **ad hoc SOC** (including after `spinor_basis`): `build_L_from_orb` of the orbital labels `orb_atom`. This was a hand-written Cartesian table (L_k)_ij = −i ε_kij for p_x ∝ x, p_y ∝ y. In the Condon–Shortley basis (p_x ∝ −x, p_y ∝ −y, d_zx ∝ −zx, d_yz ∝ −yz) it gives −L_x, −L_y, +L_z: the same rotation by π about z as Bug 2. The algebra ([L_x, L_y] = iL_z, L²) is unchanged, so checks of the algebra alone do not catch it.
+
+Consequences: every in-plane orbital quantity had the wrong sign. Within an ad hoc SOC run, `Lj` was also inconsistent with the SOC term once Bug 2 was fixed. For `magnetic_field`, the orbital Zeeman term of an in-plane field acted as if the field were rotated by π while the spin term did not.
+
+Two related defects:
+
+- f shells had no entries, so L = 0.
+- `build_arrays_adhoc_soc` appended no `orb_atom` entry for the `spds` and generic layouts. The zip with `atoms` then shifted the labels of the later atoms. The scalar route caught the size mismatch. The ad hoc route silently filled only part of `Lj`.
+
+**Fix.**
+
+- `orbital_angular_momentum_matrices(atoms, shells)` (`topology/j_matrix.py`) places `_angular_momentum_matrices(l)` per shell. `build_L_from_orb` splits the labels into shells and calls it. f shells are included.
+- `build_arrays_adhoc_soc` generates `orb_atom` from the shells (`orbital_labels`) for every layout. The labels of the hardcoded layouts are unchanged.
+- The ad hoc route of `orbital_operator` raises if the labels do not cover the basis (e.g. when it is called after `doubling_Hamiltonian`).
+
+Tests: `tests/unit/topology/test_orbital_angular_momentum.py`. L generates rotations of the `calc_ylmg` harmonics (l = 1–3). Σ_a S_a L_a is the ad hoc SOC kernel `_shell_soc_block`. The spinor `Lj` reproduces `build_generic_soc` for an spdf atom. There is one `orb_atom` entry per atom for every layout.
+
 ## What changes for users
 
 | Result | Changes? |
@@ -171,6 +194,10 @@ The fixed values are also close to free-atom values.
 | Ad hoc SOC, M ∥ z: H itself | **Yes** (spin-flip sign); spectrum unchanged |
 | Ad hoc SOC: in-plane DMI, J_xz, J_yz, x/y spin textures | **Yes**, sign now correct |
 | Ad hoc SOC with layouts `spd`, `sspd`, `ssppd` at θ ≠ 0 | **Yes**: the operator is now Hermitian |
+| `Lj` (scalar or ad hoc SOC basis): L_z results, e.g. orbital Hall with `spol` = z | No |
+| `Lj` (scalar or ad hoc SOC basis): in-plane L (orbital Hall with `spol` = x, y, orbital texture, orbital Rashba–Edelstein, Kubo responses of `Lj`) | **Yes**, sign now correct |
+| `magnetic_field` with an in-plane field (orbital Zeeman term) | **Yes**: the orbital term no longer sees the field rotated by π |
+| `Lj` of fully relativistic runs (L = J − S) | No: already correct |
 
 **Hamiltonians saved with the old code** can be converted without rerunning PAOFLOW. Per (n, l) shell, apply
 
