@@ -284,8 +284,10 @@ def doubling_attr_arry(data_controller, shift_bohr=None, centres_bohr=None):
     data_controller : DataController
         Object providing ``data_arrays`` and ``data_attributes``.
         Attributes updated: ``omega``, ``nawf``, ``natoms`` (if present),
-        ``nelec`` (if present), ``nbnds`` (if present), ``bnd`` (if present).
-        Arrays updated: ``b_vectors``, ``naw``, ``sh``, ``nl``, ``atoms`` (if present),
+        ``nelec`` (if present), ``nbnds`` (if present), ``bnd`` (if present),
+        ``spinor_cell_copies`` (if present).
+        Arrays updated: ``b_vectors``, ``naw``, ``sh``, ``nl``, ``atoms``, ``sh_l``,
+        ``sh_j``, ``orb_atom`` (if present),
         ``Sj`` and ``Lj`` (if present, dense or the sparse engine's list of
         CSR components), ``Dnm`` (if present).
 
@@ -336,6 +338,10 @@ def doubling_attr_arry(data_controller, shift_bohr=None, centres_bohr=None):
         arry['nl'] = np.append(arry['nl'], arry['nl'])
     if 'atoms' in arry:
         arry['atoms'] = np.append(arry['atoms'], arry['atoms'])
+    # per-shell lists of the fully relativistic spin operator (as supercell_Hamiltonian does)
+    for key in ('sh_l', 'sh_j'):
+        if key in arry:
+            arry[key] = np.append(arry[key], arry[key])
     # if Sj (or Lj) is already computed, then double it
     for key in ('Sj', 'Lj'):
         if key not in arry:
@@ -380,3 +386,8 @@ def doubling_attr_arry(data_controller, shift_bohr=None, centres_bohr=None):
             arry['lambda_d'] = np.append(arry['lambda_d'], arry['lambda_d'])
         if 'orb_pseudo' in arry:
             arry['orb_pseudo'] = np.append(arry['orb_pseudo'], arry['orb_pseudo'])
+        if 'orb_atom' in arry:
+            arry['orb_atom'] = list(arry['orb_atom']) * 2
+    # a block-spinor basis ([up, down] per cell) is repeated, not re-sorted by spin
+    if 'spinor_cell_copies' in attr:
+        attr['spinor_cell_copies'] = 2 * int(attr['spinor_cell_copies'])

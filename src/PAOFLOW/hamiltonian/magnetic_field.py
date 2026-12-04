@@ -50,7 +50,8 @@ def spinor_basis(data_controller: DataController) -> None:
         ``HRs`` becomes ``diag(H, H)`` or ``diag(H_up, H_dn)`` with ``nspin = 1``; ``nawf`` and
         ``bnd`` double; ``Dnm`` and, if present, ``Hks`` and ``Lj`` are doubled the same way;
         ``Sj`` is :math:`\\sigma/2\\otimes 1`, ``orbital_centres`` the centres twice; ``dftSO`` and ``adhoc_SO`` are set (spinor bands
-        hold one electron each, and the spin and orbital operators take the block order), and
+        hold one electron each, and the spin and orbital operators take the block order),
+        ``spinor_cell_copies`` is 1 (the cells a later doubling or supercell makes), and
         ``spinor_basis`` records the change.
 
     Raises
@@ -92,6 +93,7 @@ def spinor_basis(data_controller: DataController) -> None:
         attributes['bnd'] = 2 * int(attributes['bnd'])
     attributes['nspin'] = 1
     attributes['dftSO'] = attributes['adhoc_SO'] = True
+    attributes['spinor_cell_copies'] = 1
     attributes['spinor_basis'] = f'from nspin = {nspin}'
 
 

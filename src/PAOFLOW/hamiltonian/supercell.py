@@ -345,7 +345,7 @@ def update_supercell_metadata(
         ``a_vectors`` and ``b_vectors``. Arrays removed: ``U``, ``my_eigsmat``,
         ``equiv_atom``.
         Attributes updated: ``nawf``, ``natoms``, ``nelec``, ``nbnds``, ``bnd``,
-        ``omega``.
+        ``omega``, ``spinor_cell_copies`` (if present).
     repetitions : sequence of int, length 3
         Number of primitive cells along each lattice vector, ``(n1, n2, n3)``.
     build_distance_matrix : bool, default True
@@ -439,6 +439,9 @@ def update_supercell_metadata(
     for key in ('nawf', 'natoms', 'nelec', 'nbnds', 'bnd'):
         if attr.get(key) is not None:
             attr[key] = number_of_cells * attr[key]
+    # a block-spinor basis ([up, down] per cell) is repeated, not re-sorted by spin
+    if 'spinor_cell_copies' in attr:
+        attr['spinor_cell_copies'] = number_of_cells * int(attr['spinor_cell_copies'])
 
 
 def update_supercell_k_grid(data_controller: 'DataController') -> None:

@@ -257,3 +257,58 @@ def build_L_from_orb(
     shells = {str(index): _shells_from_labels(labels) for index, (_, labels) in enumerate(orb)}
     angular_momentum_operator = orbital_angular_momentum_matrices(atoms, shells)
     return angular_momentum_operator[pol], angular_momentum_operator.shape[1]
+
+
+def spinor_orbital_operator(
+    cell_operator: NDArray[np.complex128], cell_copies: int = 1
+) -> NDArray[np.complex128]:
+    """Orbital angular momentum in a block-spinor basis replicated over cells.
+
+    Parameters
+    ----------
+    cell_operator : NDArray[np.complex128], shape ``(3, norb, norb)``
+        :math:`\\mathbf L` of the scalar orbitals of the cell in which the spinor basis was made.
+    cell_copies : int, optional
+        Number of copies of that cell made afterwards (``spinor_cell_copies``).
+
+    Returns
+    -------
+    NDArray[np.complex128], shape ``(3, 2 norb c, 2 norb c)``
+        :math:`\\mathbb 1_c \\otimes \\mathbb 1_2 \\otimes \\mathbf L`, with ``c = cell_copies``.
+
+    Notes
+    -----
+    ``adhoc_spin_orbit`` and ``spinor_basis`` order the spinor orbitals of the cell as all spin
+    up, then all spin down. ``doubling_Hamiltonian`` and ``supercell_Hamiltonian`` then append
+    whole copies of that block, so the order is ``[up, down]`` per copy, not over the
+    replicated cell.
+    """
+    identity = np.eye(2 * int(cell_copies))
+    return np.stack([np.kron(identity, component) for component in cell_operator])
+
+
+def spinor_spin_operator(cell_orbitals: int, cell_copies: int = 1) -> NDArray[np.complex128]:
+    """Spin operator :math:`\\mathbf S` of a block-spinor basis replicated over cells.
+
+    Parameters
+    ----------
+    cell_orbitals : int
+        Scalar orbitals of the cell in which the spinor basis was made.
+    cell_copies : int, optional
+        Number of copies of that cell made afterwards (``spinor_cell_copies``).
+
+    Returns
+    -------
+    NDArray[np.complex128], shape ``(3, 2 n c, 2 n c)``
+        :math:`\\mathbb 1_c \\otimes \\boldsymbol\\sigma/2 \\otimes \\mathbb 1_n`, with
+        ``n = cell_orbitals`` and ``c = cell_copies`` (see :func:`spinor_orbital_operator`).
+    """
+    pauli = (
+        np.array([[0, 1], [1, 0]], dtype=complex),
+        np.array([[0, -1j], [1j, 0]], dtype=complex),
+        np.array([[1, 0], [0, -1]], dtype=complex),
+    )
+    identity_cells, identity_orbitals = np.eye(int(cell_copies)), np.eye(int(cell_orbitals))
+    return np.stack(
+        [np.kron(identity_cells, np.kron(0.5 * sigma, identity_orbitals)) for sigma in pauli]
+    )

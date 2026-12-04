@@ -2313,6 +2313,8 @@ class PAOFLOW:
             attr['dftSO'] = True
             attr['nspin'] = 1
             attr['nawf'] = arry['HRs'].shape[0]
+            # block spinors [up, down] over this cell; doubling / supercells repeat the block
+            attr['spinor_cell_copies'] = 1
 
             if 'Dnm' in arry:
                 Dnm_double = np.empty((attr['nawf'], attr['nawf'], 3))
@@ -3336,49 +3338,20 @@ class PAOFLOW:
             nawf = attr['nawf']
 
             # Compute spin operators
-            # Pauli matrices (x,y,z)
             Sj = np.zeros((3, nawf, nawf), dtype=complex)
-            sP = 0.5 * np.array(
-                [
-                    [[0.0, 1.0], [1.0, 0.0]],
-                    [[0.0, -1.0j], [1.0j, 0.0]],
-                    [[1.0, 0.0], [0.0, -1.0]],
-                ]
-            )
             if attr['adhoc_SO']:
-                # Spin operator matrix  in the basis of |l,m,s,s_z> (TB SO)
-                # for spol in range(3):
-                #     if spol == 2:  # Sz
-                #         for i in range(nawf // 2):
-                #             Sj[spol, i, i] = sP[spol][0, 0]
-                #             Sj[spol, i, i + 1] = sP[spol][0, 1]
-                #         for i in range(nawf // 2, nawf):
-                #             Sj[spol, i, i - 1] = sP[spol][1, 0]
-                #             Sj[spol, i, i] = sP[spol][1, 1]
-                #     else:  # Sx and Sy
-                #         for i in range(nawf // 2):
-                #             Sj[spol, i, i + (nawf // 2 - 1)] = sP[spol][0, 0]
-                #             Sj[spol, i, i + 1 + (nawf // 2 - 1)] = sP[spol][0, 1]
-                #         for i in range(nawf // 2, nawf):
-                #             Sj[spol, i, i - 1 - (nawf // 2 - 1)] = sP[spol][1, 0]
-                #             Sj[spol, i, i - (nawf // 2 - 1)] = sP[spol][1, 1]
+                # Spin operator matrix in the block-spinor basis |l,m> x |s_z> (TB SO)
+                from .topology.j_matrix import spinor_spin_operator
 
-                Sj = np.zeros((3, nawf, nawf), dtype=complex)
-                sP = 0.5 * np.array(
-                    [
-                        [[0.0, 1.0], [1.0, 0.0]],
-                        [[0.0, -1.0j], [1.0j, 0.0]],
-                        [[1.0, 0.0], [0.0, -1.0]],
-                    ]
-                )
-                for spol in range(3):
-                    for i in range(nawf // 2):
-                        i_up = i
-                        i_dn = nawf // 2 + i
-                        Sj[spol, i_up, i_up] = sP[spol][0, 0]
-                        Sj[spol, i_up, i_dn] = sP[spol][0, 1]
-                        Sj[spol, i_dn, i_up] = sP[spol][1, 0]
-                        Sj[spol, i_dn, i_dn] = sP[spol][1, 1]
+                # block spinors [up, down] of the cell where the spinor basis was made, repeated
+                # by any doubling_Hamiltonian / supercell_Hamiltonian since
+                cell_copies = int(attr.get('spinor_cell_copies', 1))
+                if nawf % (2 * cell_copies) != 0:
+                    raise ValueError(
+                        'spin_operator: %d spinor orbitals are not %d cells x 2 spins'
+                        % (nawf, cell_copies)
+                    )
+                Sj = spinor_spin_operator(nawf // (2 * cell_copies), cell_copies)
             else:
                 from .topology.clebsch_gordan import clebsch_gordan
 
@@ -3404,9 +3377,16 @@ class PAOFLOW:
 
         In a sparse run it must be called at the base cell (before
         'doubling_Hamiltonian', which then doubles 'Lj'), and 'Lj' is stored as
-        three CSR matrices.
+        three CSR matrices. In a dense run with ad-hoc spin-orbit (or after
+        'spinor_basis') it can also be called after 'doubling_Hamiltonian' or
+        'supercell_Hamiltonian': 'Lj' follows their block-spinor order.
         """
-        from .topology.j_matrix import build_L_from_orb, build_orb_list_and_indices, j_matrix
+        from .topology.j_matrix import (
+            build_L_from_orb,
+            build_orb_list_and_indices,
+            j_matrix,
+            spinor_orbital_operator,
+        )
 
         arrays, attr = self.data_controller.data_dicts()
 
@@ -3419,21 +3399,20 @@ class PAOFLOW:
             # L of the real harmonics of every shell (Condon-Shortley signs, the convention of
             # the PAO basis and of adhoc_spin_orbit; see docs/internals/soc-conventions.md)
             if attr['adhoc_SO'] == True:
-                orb_list, atom_indices = build_orb_list_and_indices(arrays['orb_atom'])
-                if 2 * len(orb_list) != attr['nawf']:
+                # block spinors [up, down] of the cell where the spinor basis was made, repeated
+                # by any doubling_Hamiltonian / supercell_Hamiltonian since
+                cell_copies = int(attr.get('spinor_cell_copies', 1))
+                cell_labels = arrays['orb_atom'][: len(arrays['atoms']) // cell_copies]
+                orb_list, atom_indices = build_orb_list_and_indices(cell_labels)
+                if 2 * len(orb_list) * cell_copies != attr['nawf']:
                     raise ValueError(
-                        'orbital_operator: %d labelled orbitals for %d spinor orbitals (call it '
-                        'at the base cell, before doubling_Hamiltonian)'
-                        % (len(orb_list), attr['nawf'])
+                        'orbital_operator: %d labelled orbitals x 2 spins x %d cells for %d '
+                        'spinor orbitals' % (len(orb_list), cell_copies, attr['nawf'])
                     )
-                arrays['Lj'] = np.zeros((3, attr['nawf'], attr['nawf']), dtype=complex)
-
-                for spol in range(3):
-                    L, _ = build_L_from_orb(arrays['orb_atom'], spol)
-                    arrays['Lj'][spol, 0 : len(orb_list), 0 : len(orb_list)] = L
-                    arrays['Lj'][
-                        spol, len(orb_list) : 2 * len(orb_list), len(orb_list) : 2 * len(orb_list)
-                    ] = L
+                cell_operator = np.stack(
+                    [build_L_from_orb(cell_labels, spol)[0] for spol in range(3)]
+                )
+                arrays['Lj'] = spinor_orbital_operator(cell_operator, cell_copies)
 
             elif not attr['dftSO']:
                 # Scalar (no spin-orbit) basis: L in the real harmonics |l,m> of every shell

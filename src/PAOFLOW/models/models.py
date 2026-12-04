@@ -3792,6 +3792,7 @@ def build_from_hoppings(data_controller: DataController, model: HoppingModel) ->
     spinful = bool(model.spinful)
     attributes['dftSO'] = attributes['adhoc_SO'] = attributes['do_spin_orbit'] = spinful
     if spinful:
+        attributes['spinor_cell_copies'] = 1
         pauli = (
             np.array([[0, 1], [1, 0]], dtype=complex),
             np.array([[0, -1j], [1j, 0]]),

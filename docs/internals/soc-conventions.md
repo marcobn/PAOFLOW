@@ -178,9 +178,10 @@ Two related defects:
 
 - `orbital_angular_momentum_matrices(atoms, shells)` (`topology/j_matrix.py`) places `_angular_momentum_matrices(l)` per shell. `build_L_from_orb` splits the labels into shells and calls it. f shells are included.
 - `build_arrays_adhoc_soc` generates `orb_atom` from the shells (`orbital_labels`) for every layout. The labels of the hardcoded layouts are unchanged.
-- The ad hoc route of `orbital_operator` raises if the labels do not cover the basis (e.g. when it is called after `doubling_Hamiltonian`).
+- The ad hoc route of `orbital_operator` raises if the labels do not cover the basis.
+- **After `doubling_Hamiltonian` or `supercell_Hamiltonian`.** `adhoc_spin_orbit` and `spinor_basis` order the spinor orbitals of the cell as [up, down]. A later doubling or supercell repeats that whole block, so the basis is [up, down] per copy. `orbital_operator` and `spin_operator` called afterwards used to split the replicated cell as one [up, down] block, which put spin up and down on the wrong orbitals. The attribute `spinor_cell_copies` now counts the copies: it is set to 1 where the spinor basis is made and multiplied by every doubling and supercell. The operators are 𝟙_c ⊗ 𝟙₂ ⊗ L and 𝟙_c ⊗ σ/2 ⊗ 𝟙_n (`spinor_orbital_operator`, `spinor_spin_operator`), the same as building them first and doubling them with the Hamiltonian. Doubling now also repeats `orb_atom` and, for the fully relativistic `Sj`, `sh_l` and `sh_j`, as `supercell_Hamiltonian` already did. Before, a fully relativistic `spin_operator` after doubling stopped with "Wrong number of shells".
 
-Tests: `tests/unit/topology/test_orbital_angular_momentum.py`. L generates rotations of the `calc_ylmg` harmonics (l = 1–3). Σ_a S_a L_a is the ad hoc SOC kernel `_shell_soc_block`. The spinor `Lj` reproduces `build_generic_soc` for an spdf atom. There is one `orb_atom` entry per atom for every layout.
+Tests: `tests/unit/topology/test_orbital_angular_momentum.py` and `tests/unit/hamiltonian/test_spinor_operators_after_doubling.py`. L generates rotations of the `calc_ylmg` harmonics (l = 1–3). Σ_a S_a L_a is the ad hoc SOC kernel `_shell_soc_block`. The spinor `Lj` reproduces `build_generic_soc` for an spdf atom. There is one `orb_atom` entry per atom for every layout.
 
 ## What changes for users
 
@@ -197,6 +198,7 @@ Tests: `tests/unit/topology/test_orbital_angular_momentum.py`. L generates rotat
 | `Lj` (scalar or ad hoc SOC basis): L_z results, e.g. orbital Hall with `spol` = z | No |
 | `Lj` (scalar or ad hoc SOC basis): in-plane L (orbital Hall with `spol` = x, y, orbital texture, orbital Rashba–Edelstein, Kubo responses of `Lj`) | **Yes**, sign now correct |
 | `magnetic_field` with an in-plane field (orbital Zeeman term) | **Yes**: the orbital term no longer sees the field rotated by π |
+| Ad hoc SOC or `spinor_basis`: `Sj`, `Lj` computed after `doubling_Hamiltonian` / `supercell_Hamiltonian` (dense) | **Yes**, now in the basis order of the Hamiltonian |
 | `Lj` of fully relativistic runs (L = J − S) | No: already correct |
 
 **Hamiltonians saved with the old code** can be converted without rerunning PAOFLOW. Per (n, l) shell, apply
