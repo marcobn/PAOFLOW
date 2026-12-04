@@ -718,6 +718,11 @@ class PAOFLOW:
 
         arry, attr = self.data_controller.data_dicts()
 
+        # The k-points of the DFT files: pao_hamiltonian(expand_wedge=True) replaces 'kpnts' and
+        # 'nkpnts' by the full grid, and paw_spin_orbit reads the wavefunctions again afterwards.
+        arry['kpnts_dft'] = np.array(arry['kpnts'], dtype=float)
+        attr['nkpnts_dft'] = int(attr['nkpnts'])
+
         if basispath is not None:
             attr['basispath'] = basispath
 
@@ -2339,6 +2344,158 @@ class PAOFLOW:
             )
 
         self.report_module_time('adhoc_spin_orbit')
+
+    def paw_spin_orbit(
+        self,
+        mode='bloch',
+        operator='pert',
+        soc_like_only=True,
+        onsite='partial_wave',
+        add=True,
+        fname=None,
+    ):
+        """
+        Add the PAW spin-orbit operator of a collinear (or non-magnetic) scalar-relativistic run
+
+        The one-centre spin-orbit term VASP applies inside the PAW spheres, with the strengths
+        xi_ij from the all-electron partial waves and potential of the datasets, projected on
+        the PAO basis (theory and conventions: PAOFLOW.hamiltonian.paw_spin_orbit). Call it
+        after pao_hamiltonian (augmented projections, full k grid) and before doubling,
+        supercells or interpolation. The Hamiltonian becomes block-ordered spinors
+        (spinor_basis): diag(H_up, H_dn) + A.
+
+        Arguments:
+            mode (str): 'bloch' (k-dependent: the operator projected through the Bloch states
+                of every k-point; re-reads the wavefunctions) or 'onsite' (k-independent:
+                xi L.S on each atom's own shells, R = 0 only).
+            operator (str): Bloch representation, 'pert' (default; the band operator plus
+                the first-order rotation of the kept bands, shift_type 1), 'band' (between
+                the bands that build H) or 'raw' (the operator on the PAO subspace).
+            soc_like_only (bool): keep only i Im of the spin components A_x, A_y, A_z (the
+                SOC-like class; default, as the CrSBr production model), else the full A.
+            onsite (str): 'partial_wave' (xi of each bound partial wave on the PAO shell of
+                the same label) or 'projected' (one-centre projection on the PAO radial
+                functions, every shell).
+            add (bool): add the operator to HRs (default); False only stores it.
+            fname (str or None): write the operators (npz, keys A_raw / A_band / A_pert or
+                A_onsite, grid, xi, labels) to outputdir/fname.
+
+        Returns:
+            None. arry['paw_soc_R'] (2 nawf, 2 nawf, nk1, nk2, nk3) holds the operator added
+            (eV); attr['paw_SO'] records the options.
+        """
+        import os
+
+        from .hamiltonian import paw_spin_orbit as pso
+        from .inputs.pseudopotentials import load_pseudopotentials
+
+        arry, attr = self.data_controller.data_dicts()
+        try:
+            if mode not in ('bloch', 'onsite'):
+                raise ValueError("mode must be 'bloch' or 'onsite'")
+            if operator not in pso.OPERATORS:
+                raise ValueError('operator must be one of %s' % (pso.OPERATORS,))
+            if onsite not in ('partial_wave', 'projected'):
+                raise ValueError("onsite must be 'partial_wave' or 'projected'")
+            if attr.get('adhoc_SO', False) and not attr.get('spinor_basis', False):
+                raise ValueError('adhoc_spin_orbit was applied already: one spin-orbit term only')
+            if attr.get('paw_SO', {}).get('added'):
+                raise ValueError('paw_spin_orbit was added to the Hamiltonian already')
+            if attr.get('dftSO', False) and not attr.get('spinor_basis', False):
+                raise ValueError(
+                    'the run is spin-orbit coupled already (VASP LSORBIT / QE lspinorb): the PAW '
+                    'spin-orbit operator is for collinear or non-magnetic scalar-relativistic runs'
+                )
+            if 'HRs' not in arry:
+                raise ValueError("paw_spin_orbit needs 'HRs': run pao_hamiltonian first")
+            if arry.get('augmentation') is None:
+                raise ValueError(
+                    'paw_spin_orbit needs the augmented projections (PAW datasets of the run; '
+                    'projections() without plain_overlap)'
+                )
+            nawf_scalar = len(arry['basis'])
+            grid = (int(attr['nk1']), int(attr['nk2']), int(attr['nk3']))
+
+            pps = load_pseudopotentials(self.data_controller)
+            radial = {name: pso.ae_soc_radial(ds) for name, ds in pps.items()}
+            xi = {name: pso.xi_matrix(rd) for name, rd in radial.items()}
+            if self.rank == 0 and attr.get('verbose'):
+                for name in xi:
+                    print(
+                        'PAW SOC %s: projector l %s; xi diag (eV) %s'
+                        % (name, radial[name]['l'], np.round(np.diag(xi[name]), 4).tolist())
+                    )
+
+            store = {}
+            if mode == 'bloch':
+                if int(attr.get('shift_type', 1)) != 1 and operator != 'raw':
+                    raise ValueError(
+                        "operator '%s' is derived for shift_type 1 (the PRB 2016 shift)" % operator
+                    )
+                Xi = pso.projector_soc_matrix(arry['augmentation'].kb, xi)
+                ops = pso.OPERATORS if fname is not None else (operator,)
+                A_R, info = pso.bloch_operator(self.data_controller, Xi, ops)
+                if self.rank == 0 and attr.get('verbose'):
+                    print(
+                        'PAW SOC (bloch): orthonormality %.1e; selected bands per k and spin %s; '
+                        '0/0 pairs at the shift %d; grid points from symmetry %d'
+                        % (
+                            info['orthonormality'],
+                            info['nsel'],
+                            info['ndeg'],
+                            info['from_symmetry'],
+                        )
+                    )
+                A = A_R[operator]
+                store = {'A_%s' % op: A_R[op] for op in ops}
+            else:
+                if onsite == 'partial_wave':
+                    A0, lam = pso.onsite_partial_wave(arry['basis'], radial, xi)
+                else:
+                    A0, lam = pso.onsite_projected(self.data_controller, xi)
+                if self.rank == 0 and attr.get('verbose'):
+                    print(
+                        'PAW SOC (onsite, %s): xi (eV) %s'
+                        % (onsite, {k: round(v, 4) for k, v in lam.items()})
+                    )
+                A = np.zeros((2 * nawf_scalar, 2 * nawf_scalar) + grid, dtype=complex)
+                A[:, :, 0, 0, 0] = A0
+                store = {'A_onsite': A}
+            if soc_like_only:
+                A = pso.soc_like(A, nawf_scalar)
+
+            if fname is not None and self.rank == 0:
+                labels = np.array(
+                    ['%s%s' % (b.get('label', ''), b.get('m', '')) for b in arry['basis']]
+                )
+                np.savez_compressed(
+                    os.path.join(attr['opath'], fname),
+                    grid=np.array(grid),
+                    xi=np.array(xi, dtype=object),
+                    labels=labels,
+                    **store,
+                )
+            arry['paw_soc_R'] = A
+            self.report_module_time('PAW spin-orbit (%s)' % mode)
+            if add:
+                if not attr.get('dftSO', False):
+                    self.spinor_basis()
+                if arry['HRs'].shape[0] != 2 * nawf_scalar:
+                    raise ValueError('HRs is not the spinor of the scalar basis')
+                arry['HRs'][..., 0] += A
+                if 'Hks' in arry and arry['Hks'] is not None:
+                    arry['Hks'] = np.fft.fftn(arry['HRs'], axes=(2, 3, 4))
+            attr['paw_SO'] = {
+                'mode': mode,
+                'operator': operator if mode == 'bloch' else onsite,
+                'soc_like_only': bool(soc_like_only),
+                'added': bool(add),
+            }
+        except Exception as e:
+            self.report_exception('paw_spin_orbit')
+            if attr['abort_on_exception']:
+                raise e
+        self.report_module_time('PAW spin-orbit: add')
 
     @sparse_base_cell
     def j_to_lm_hamiltonian(self, shells=None, check_unitary=True):

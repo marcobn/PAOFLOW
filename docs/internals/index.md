@@ -102,6 +102,8 @@ agentic-nlo
 agentic-sscha
 agentic-campaign
 soc-conventions
+paw-soc-plan
+paw-soc
 sk-edtb
 band-unfolding
 cli-generators

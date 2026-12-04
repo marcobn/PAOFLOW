@@ -102,6 +102,12 @@ DENSE_ONLY_REASONS = {
         'it differentiates the magnetization of self_consistent_spin(), which is dense-only; '
         + _TO_DENSE
     ),
+    'paw_spin_orbit': (
+        'it re-reads the DFT wavefunctions, builds the dense (2 nawf, 2 nawf) PAW spin-orbit '
+        'operator on the whole k grid and adds it to the spinor HRs of spinor_basis(), which is '
+        'dense-only; build the spinor Hamiltonian in a dense run, save_sparse_hamiltonian(), and '
+        'load_sparse_hamiltonian() in the sparse one.'
+    ),
     'spinor_basis': (
         'it doubles nawf by rewriting HRs in block-ordered spinors, and the sparse run keeps the '
         'band count of the scalar basis (through the base-cell round trip, Si gave 18 of its 36 '
