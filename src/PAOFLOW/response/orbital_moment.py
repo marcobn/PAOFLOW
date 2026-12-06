@@ -22,8 +22,21 @@ orbital magnetization per cell is
     \Bigl[\mathbf m_{n\mathbf k} + \frac{e}{\hbar}(\mu - \varepsilon_{n\mathbf k})\,\boldsymbol\Omega_{n\mathbf k}\Bigr]
 
 (Thonhauser, Ceresoli, Vanderbilt and Resta, Phys. Rev. Lett. 95, 137205 (2005); Xiao, Shi and Niu, Phys.
-Rev. Lett. 95, 137204 (2005)), :math:`g` the spin degeneracy of the bands. Units: :math:`\mu_B` per cell;
-:math:`(e/\hbar)\,\mathrm{eV\,bohr^2} = \mu_B\cdot\mathrm{eV\,bohr^2}/(\hbar^2/2m_e) = \mu_B/13.6057`.
+Rev. Lett. 95, 137204 (2005)), :math:`g` the spin degeneracy of the bands. At a finite temperature the
+weight of :math:`\boldsymbol\Omega` is the grand potential of the state,
+:math:`k_BT\ln[1 + e^{(\mu - \varepsilon)/k_BT}]`, which goes to :math:`(\mu - \varepsilon)\theta(\mu -
+\varepsilon)` at :math:`T = 0` and whose derivative in :math:`\mu` is :math:`f`. Units: :math:`\mu_B` per
+cell; :math:`(e/\hbar)\,\mathrm{eV\,bohr^2} = \mu_B\cdot\mathrm{eV\,bohr^2}/(\hbar^2/2m_e) = \mu_B/13.6057`.
+
+With point orbitals (tight-binding models) this is the whole orbital magnetization. In a basis of atomic
+orbitals the velocity :math:`\partial H/\partial\mathbf k` of the orbital centres misses the circulation
+inside each atom, which is the atom-centred moment :math:`-\mu_B\langle\mathbf L\rangle` of the on-site
+blocks (:func:`atomic_moments`). The orbital magnetization is then the sum of the two parts (Nikolaev and
+Solovyev, Phys. Rev. B 89, 064428 (2014)), with the itinerant part computed without the intra-atomic
+position dipoles, so that the circulation inside the atom is not counted twice; the terms that couple the
+angular momentum about one atom to orbitals of another are left out. The atom-centred part alone is the
+atom-centred approximation (ACA) of all-electron codes, there restricted to a muffin-tin sphere
+(:func:`sphere_weights`).
 """
 
 from __future__ import annotations
@@ -74,6 +87,76 @@ def moment_and_curvature(
     return moment, curvature
 
 
+def occupations_and_grand_weights(
+    energies: NDArray[np.float64],
+    chemical_potentials: NDArray[np.float64],
+    temperature_ev: float = 0.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Fermi occupations and the grand-potential weights of the Berry-curvature term.
+
+    Parameters
+    ----------
+    energies : ndarray, shape ``(nb,)``
+        Band energies (eV).
+    chemical_potentials : ndarray, shape ``(nmu,)``
+        :math:`\\mu` (eV).
+    temperature_ev : float, optional
+        :math:`k_BT` (eV); 0 gives step occupations.
+
+    Returns
+    -------
+    occupation : ndarray, shape ``(nmu, nb)``
+        :math:`f(\\varepsilon_n - \\mu)`.
+    weight : ndarray, shape ``(nmu, nb)``
+        :math:`k_BT\\ln[1 + e^{(\\mu - \\varepsilon_n)/k_BT}]` (eV), :math:`(\\mu -
+        \\varepsilon_n)\\theta(\\mu - \\varepsilon_n)` at :math:`T = 0`.
+    """
+    mu = np.asarray(chemical_potentials, dtype=float)[:, None]
+    excess = mu - energies[None, :]
+    if temperature_ev > 0.0:
+        x = np.clip(-excess / temperature_ev, -200.0, 200.0)
+        occupation = 1.0 / (np.exp(x) + 1.0)
+        weight = temperature_ev * np.logaddexp(0.0, excess / temperature_ev)
+    else:
+        occupation = (excess >= 0.0).astype(float)
+        weight = np.where(excess >= 0.0, excess, 0.0)
+    return occupation, weight
+
+
+def magnetization_terms(
+    energies: NDArray[np.float64],
+    moment: NDArray[np.float64],
+    curvature: NDArray[np.float64],
+    chemical_potentials: NDArray[np.float64],
+    temperature_ev: float = 0.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The two terms of the itinerant orbital magnetization, summed over the bands of one k-point.
+
+    Parameters
+    ----------
+    energies : ndarray, shape ``(nb,)``
+        Band energies (eV).
+    moment, curvature : ndarray, shape ``(nb, 3)``
+        From :func:`moment_and_curvature` (:math:`\\mu_B`, bohr^2).
+    chemical_potentials : ndarray, shape ``(nmu,)``
+        :math:`\\mu` (eV).
+    temperature_ev : float, optional
+        :math:`k_BT` (eV); 0 gives step occupations.
+
+    Returns
+    -------
+    moment_term : ndarray, shape ``(nmu, 3)``
+        :math:`\\sum_n f_n\\mathbf m_n` (:math:`\\mu_B`).
+    berry_term : ndarray, shape ``(nmu, 3)``
+        :math:`\\sum_n w_n\\boldsymbol\\Omega_n/13.6057` (:math:`\\mu_B`), :math:`w_n` the
+        grand-potential weight of :func:`occupations_and_grand_weights`.
+    """
+    occupation, weight = occupations_and_grand_weights(
+        energies, chemical_potentials, temperature_ev
+    )
+    return occupation @ moment, weight @ curvature / RYDBERG_EV
+
+
 def magnetization_density(
     energies: NDArray[np.float64],
     moment: NDArray[np.float64],
@@ -97,18 +180,68 @@ def magnetization_density(
     Returns
     -------
     ndarray, shape ``(nmu, 3)``
-        :math:`\\sum_n f_n[\\mathbf m_n + (\\mu - \\varepsilon_n)\\boldsymbol\\Omega_n/13.6057]`
-        (:math:`\\mu_B`).
+        :math:`\\sum_n [f_n\\mathbf m_n + w_n\\boldsymbol\\Omega_n/13.6057]` (:math:`\\mu_B`), with
+        :math:`w_n = (\\mu - \\varepsilon_n)\\theta(\\mu - \\varepsilon_n)` at :math:`T = 0`.
     """
-    mu = np.asarray(chemical_potentials, dtype=float)[:, None]
-    if temperature_ev > 0.0:
-        x = np.clip((energies[None, :] - mu) / temperature_ev, -200.0, 200.0)
-        occupation = 1.0 / (np.exp(x) + 1.0)
-    else:
-        occupation = (energies[None, :] <= mu).astype(float)
-    weight = occupation[:, :, None]
-    return np.sum(
-        weight
-        * (moment[None] + (mu - energies[None, :])[:, :, None] * curvature[None] / RYDBERG_EV),
-        axis=1,
+    moment_term, berry_term = magnetization_terms(
+        energies, moment, curvature, chemical_potentials, temperature_ev
     )
+    return moment_term + berry_term
+
+
+def atomic_moments(
+    vectors: NDArray[np.complex128],
+    angular_momentum: NDArray[np.complex128],
+    blocks: list[NDArray[np.int_]],
+) -> NDArray[np.float64]:
+    """Atom-centred orbital moments :math:`-\\mu_B\\langle\\psi_n|\\mathbf L_b|\\psi_n\\rangle` of the bands.
+
+    Parameters
+    ----------
+    vectors : ndarray, shape ``(nawf, nb)``
+        Eigenvectors (columns) in the orbital basis.
+    angular_momentum : ndarray, shape ``(3, nawf, nawf)``
+        :math:`L_x, L_y, L_z` in the orbital basis (units of :math:`\\hbar`).
+    blocks : list of int arrays
+        Orbital indices of each block (an atom or a shell); :math:`\\mathbf L_b` keeps the rows
+        and columns of the block only.
+
+    Returns
+    -------
+    ndarray, shape ``(nblocks, nb, 3)``
+        :math:`\\mu_B` (the moment of an electron, charge :math:`-e`).
+    """
+    out = np.zeros((len(blocks), vectors.shape[1], 3))
+    for b, block in enumerate(blocks):
+        part = vectors[block]
+        for c in range(3):
+            lblock = angular_momentum[c][np.ix_(block, block)]
+            out[b, :, c] = -np.real(np.einsum('in,ij,jn->n', part.conj(), lblock, part))
+    return out
+
+
+def sphere_weights(shells: list[dict], radius: float) -> NDArray[np.float64]:
+    """Fraction of each shell's radial density inside a sphere (the muffin-tin restriction).
+
+    Parameters
+    ----------
+    shells : list of dict
+        From :func:`PAOFLOW.hamiltonian.stoner.shell_groups` (``'r'``, ``'radial'`` =
+        :math:`R^2` normalized to :math:`\\int R^2 r^2 dr = 1`).
+    radius : float
+        Sphere radius (bohr).
+
+    Returns
+    -------
+    ndarray, shape ``(nshells,)``
+        :math:`\\int_0^{R} R^2(r) r^2 dr` of each shell, the factor that restricts its on-site
+        angular momentum to the sphere.
+    """
+    weights = np.zeros(len(shells))
+    for s, shell in enumerate(shells):
+        r, radial = np.asarray(shell['r'], dtype=float), np.asarray(shell['radial'], dtype=float)
+        inside = r <= radius
+        rr = np.append(r[inside], radius)
+        dens = np.append(radial[inside], np.interp(radius, r, radial))
+        weights[s] = np.trapezoid(dens * rr**2, rr) / np.trapezoid(radial * r**2, r)
+    return weights

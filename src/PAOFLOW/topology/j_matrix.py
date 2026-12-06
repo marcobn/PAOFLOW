@@ -111,17 +111,43 @@ def build_orb_list_and_indices(orb):
     return orb_list, atom_indices
 
 
+_L_LABELS = ('s', 'p_z', 'p_x', 'p_y', 'd_3z2_r2', 'd_zx', 'd_yz', 'd_x2_y2', 'd_xy')
+_SHELL_FIRST_LABELS = ('s', 'p_z', 'd_3z2_r2')
+
+
+def _radial_shells(orb_at):
+    """Shell index of each orbital label (the labels of an atom come shell by shell, each in the QE order)."""
+    shells, current = [], -1
+    for label in orb_at:
+        if label in _SHELL_FIRST_LABELS:
+            current += 1
+        shells.append(current)
+    return shells
+
+
 def build_L_from_orb(orb, pol):
+    """Component pol of L in the real-harmonic basis labelled by orb ([(atom, labels), ...]).
+
+    L couples orbitals of the same radial shell only: two shells of the same l on one atom (3p and 4p) have no L
+    block between them (until 6 Dec 2026 they had one, as if their radial overlap were 1). Labels without an L
+    table (f) raise instead of giving zero rows.
+    """
     import numpy as np
 
     orb_list, atom_indices = build_orb_list_and_indices(orb)
+    unknown = sorted(set(orb_list) - set(_L_LABELS))
+    if unknown:
+        raise NotImplementedError(f'build_L_from_orb: no L table for the orbitals {unknown}')
     n = len(orb_list)
     L = np.zeros((n, n), dtype=complex)
 
     for idx, (atom, orb_at) in enumerate(orb):
         start, _ = atom_indices[idx]
+        shell = _radial_shells(orb_at)
         for i in range(len(orb_at)):
             for j in range(len(orb_at)):
+                if shell[i] != shell[j]:
+                    continue
                 ii = start + i
                 jj = start + j
 

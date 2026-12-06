@@ -72,7 +72,21 @@ class OrbitalMagnetization(OrbitalMoment):
         temperature: float = 0.0,
         degeneracy_tol: float = 1.0e-6,
         fname: str = 'orbital_magnetization',
+        method: str = 'itinerant',
+        sphere_radius: float | dict | None = None,
+        orbital_angular_momentum: np.ndarray | None = None,
+        inter_site: bool = False,
     ) -> None:
+        if (
+            method != 'itinerant'
+            or sphere_radius is not None
+            or orbital_angular_momentum is not None
+            or inter_site
+        ):
+            raise NotImplementedError(
+                "sparse orbital_magnetization: only method='itinerant' (the atom-centred moment "
+                'needs the eigenvectors of every k-point, which the mesh pass does not keep)'
+            )
         super().__init__(engine, degeneracy_tol)
         self.kwargs = dict(
             emin=emin,

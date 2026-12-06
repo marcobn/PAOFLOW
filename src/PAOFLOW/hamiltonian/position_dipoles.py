@@ -1182,18 +1182,42 @@ def position_dipoles_on_grid(
             on_site=on_site,
         )
     dipole = 0.5 * (dipole + np.conj(np.transpose(dipole, (0, 1, 3, 2))))
+    return to_paoflow_orbital_basis(dipole, pao_catalog, attributes)
+
+
+def to_paoflow_orbital_basis(
+    operator: NDArray[np.complex128], pao_catalog: PAOCatalog, attributes: dict
+) -> NDArray[np.complex128]:
+    r"""A spin-independent operator of the tables in the orbital basis of PAOFLOW's Hamiltonian.
+
+    Parameters
+    ----------
+    operator : ndarray, shape ``(nk, 3, n, n)``
+        Built from the two-centre tables (real harmonics, no orbital signs), ``n = nawf``.
+    pao_catalog : PAOCatalog
+    attributes : dict
+        ``dftSO`` and ``adhoc_SO`` of the run.
+
+    Returns
+    -------
+    ndarray, shape ``(nk, 3, n', n')``
+        Fully relativistic runs: the spin-doubled operator in the :math:`(j, m_j)` basis
+        (:func:`relativistic_dipoles`, ``n' = 2n``); ad-hoc spin-orbit: the orbital signs
+        (:func:`tesseral_signs`) and ``[up; down]`` blocks (``n' = 2n``); otherwise the orbital
+        signs (``n' = n``).
+    """
     fully_rel = bool(attributes.get('dftSO', False)) and not bool(attributes.get('adhoc_SO', False))
     if fully_rel:
-        return relativistic_dipoles(dipole, pao_catalog)
+        return relativistic_dipoles(operator, pao_catalog)
     signs = pao_orbital_signs(pao_catalog)
-    dipole = dipole * signs[None, None, :, None] * signs[None, None, None, :]
+    operator = operator * signs[None, None, :, None] * signs[None, None, None, :]
     if bool(attributes.get('dftSO', False)):  # ad-hoc spin-orbit: [up; down] blocks
         n = pao_catalog.total_nlm
-        doubled = np.zeros(dipole.shape[:2] + (2 * n, 2 * n), dtype=complex)
-        doubled[:, :, :n, :n] = dipole
-        doubled[:, :, n:, n:] = dipole
+        doubled = np.zeros(operator.shape[:2] + (2 * n, 2 * n), dtype=complex)
+        doubled[:, :, :n, :n] = operator
+        doubled[:, :, n:, n:] = operator
         return doubled
-    return dipole
+    return operator
 
 
 def inject_dipole_velocity_into_dHksp(

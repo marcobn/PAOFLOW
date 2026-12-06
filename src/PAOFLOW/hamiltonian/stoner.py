@@ -117,7 +117,8 @@ def shell_groups(arrays: dict, attributes: dict) -> list[dict]:
         Without a projection basis (models: pass the shells and the Stoner matrix explicitly).
     """
     basis = arrays.get('basis')
-    nawf = arrays['HRs'].shape[0]
+    # HRs is gone after interpolated_hamiltonian (orbital_magnetization runs then)
+    nawf = arrays['HRs'].shape[0] if 'HRs' in arrays else int(attributes['nawf'])
     if basis is None or len(basis) not in (nawf, nawf // 2):
         raise ValueError('no projection basis for the orbitals: pass shells and stoner explicitly')
     doubled = len(basis) == nawf // 2 and nawf % 2 == 0 and len(basis) != nawf

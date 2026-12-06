@@ -2,8 +2,18 @@ import numpy as np
 from mpi4py import MPI
 
 
-def build_Pn(nawf, nbnds, nkpnts, nspin, U):
-    """Compute the k-averaged projectability for each DFT band.
+def _normalized_weights(weights, nkpnts):
+    """BZ weights summing to 1; uniform when ``weights`` is missing or of the wrong length."""
+    if weights is None:
+        return np.full(nkpnts, 1.0 / nkpnts)
+    w = np.asarray(weights, dtype=float).ravel()
+    if w.size != nkpnts or not np.isfinite(w).all() or w.sum() <= 0.0:
+        return np.full(nkpnts, 1.0 / nkpnts)
+    return w / w.sum()
+
+
+def build_Pn(nawf, nbnds, nkpnts, nspin, U, weights=None):
+    """Compute the BZ-averaged projectability for each DFT band.
 
     Parameters
     ----------
@@ -17,6 +27,9 @@ def build_Pn(nawf, nbnds, nkpnts, nspin, U):
         Number of spin channels.
     U : np.ndarray, shape ``(nbnds, nawf, nkpnts, nspin)``
         Overlap matrix between PAO projectors and DFT eigenstates.
+    weights : np.ndarray, shape ``(nkpnts,)``, optional
+        BZ weights of the k-points (``kpnts_wght``; any normalization).
+        Uniform when omitted.
 
     Returns
     -------
@@ -26,33 +39,46 @@ def build_Pn(nawf, nbnds, nkpnts, nspin, U):
 
     Notes
     -----
-    The projectability is defined as the average squared norm of the
+    The projectability is the BZ average of the squared norm of the
     projection coefficients:
 
     .. math::
 
-        P_n = \\frac{1}{N_k N_\\sigma}
-            \\sum_{\\mathbf{k}, \\sigma}
-            \\sum_i |U_{i n \\mathbf{k} \\sigma}|^2
+        P_n = \\frac{1}{N_\\sigma}
+            \\sum_{\\mathbf{k}, \\sigma} w_{\\mathbf{k}}
+            \\sum_i |U_{i n \\mathbf{k} \\sigma}|^2,
+        \\qquad \\sum_{\\mathbf{k}} w_{\\mathbf{k}} = 1 .
+
+    Without ``weights`` :math:`w_{\\mathbf{k}} = 1/N_k` (the default of
+    :meth:`PAOFLOW.PAOFLOW.projectability`).  On an irreducible wedge the star
+    weights make :math:`P_n` (hence ``bnd`` and the 'auto' shift) those of the
+    full grid; on a full grid both are the same.
     """
+    w = None if weights is None else _normalized_weights(weights, nkpnts)
     Pn = 0.0
     for ispin in range(nspin):
         for ik in range(nkpnts):
             UU = np.transpose(
                 U[:, :, ik, ispin]
             )  # transpose of U. Now the columns of UU are the eigenvector of length nawf
-            Pn += np.real(np.sum(np.conj(UU) * UU, axis=0)) / nkpnts / nspin
+            norm2 = np.real(np.sum(np.conj(UU) * UU, axis=0))
+            Pn += (norm2 / nkpnts if w is None else w[ik] * norm2) / nspin
     return Pn
 
 
-def build_Pn_distributed(data_controller):
+def build_Pn_distributed(data_controller, k_weights=False):
     """Compute the projectability from each rank's k-share and reduce.
 
     Parameters
     ----------
     data_controller : DataController
-        Provides :meth:`~.DataController.DataController.local_projections`
-        and the ``nbnds``, ``nkpnts`` and ``nspin`` attributes.
+        Provides :meth:`~.DataController.DataController.local_projections`,
+        the ``nbnds``, ``nkpnts``, ``nspin`` and ``npool`` attributes and, with
+        ``k_weights``, the ``kpnts_wght`` array.
+    k_weights : bool, optional
+        Average with the BZ weights ``kpnts_wght`` (uniform when the array is
+        missing) instead of the plain mean over the stored k-points.  Default
+        ``False``.
 
     Returns
     -------
@@ -61,20 +87,36 @@ def build_Pn_distributed(data_controller):
 
     Notes
     -----
-    :math:`P_n` is a plain sum over k-points, so it reduces exactly without
-    ever assembling the full projection matrix.
+    :math:`P_n` is a sum over k-points, so it reduces exactly without ever
+    assembling the full projection matrix.  With ``k_weights`` each rank takes
+    the weights of its own k-points (the partition of
+    :func:`~.communication.scatter_full`).
     """
+    from ..utils.communication import scatter_full_indices
+
     attributes = data_controller.data_attributes
     nbnds = attributes['nbnds']
     nkpnts = attributes['nkpnts']
     nspin = attributes['nspin']
 
     U_local = data_controller.local_projections()
+    weights = None
+    if k_weights:
+        weights = _normalized_weights(data_controller.data_arrays.get('kpnts_wght'), nkpnts)
+        k_local = scatter_full_indices(nkpnts, attributes['npool'])
+        if k_local.size != U_local.shape[0]:
+            raise RuntimeError(
+                f'projectability: {U_local.shape[0]} local projections for {k_local.size} local k-points'
+            )
     Pn_local = np.zeros(nbnds, dtype=float)
     for ispin in range(nspin):
         for ikl in range(U_local.shape[0]):
             uu = U_local[ikl, :, :, ispin]  # (nbnds, nawf)
-            Pn_local += np.real(np.sum(np.conj(uu) * uu, axis=1)) / nkpnts / nspin
+            norm2 = np.real(np.sum(np.conj(uu) * uu, axis=1))
+            if weights is None:
+                Pn_local += norm2 / nkpnts / nspin
+            else:
+                Pn_local += weights[k_local[ikl]] * norm2 / nspin
 
     Pn = np.zeros_like(Pn_local)
     MPI.COMM_WORLD.Allreduce(Pn_local, Pn, op=MPI.SUM)
@@ -91,7 +133,8 @@ def do_projectability(data_controller):
         Required arrays: ``U`` (shape ``(nawf, nbnds, nkpnts, nspin)``),
         ``my_eigsmat`` (shape ``(nbnds, nkpnts, nspin)``).
         Required attributes: ``nawf``, ``nbnds``, ``nkpnts``, ``nspin``,
-        ``pthr``, ``shift``, ``verbose``.
+        ``pthr``, ``shift``, ``verbose``; optional ``projectability_k_weights``
+        (average with ``kpnts_wght``, default ``False``).
 
     Returns
     -------
@@ -123,7 +166,7 @@ def do_projectability(data_controller):
     shift = attr['shift']
 
     # Collective: every rank contributes its k-share.
-    Pn = build_Pn_distributed(data_controller)
+    Pn = build_Pn_distributed(data_controller, bool(attr.get('projectability_k_weights', False)))
 
     if rank != 0:
         attr['shift'] = None

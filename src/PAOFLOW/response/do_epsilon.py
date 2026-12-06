@@ -1469,10 +1469,10 @@ def calc_dipole(arry, attr, ik, ispin, b_vector):
 
     if attr['nspin'] == 1 or attr['nspin'] == 4:
         wfcfile = 'wfc{0}.dat'.format(ik + 1)
-    elif attr['nspin'] == 2 and ispin == 0:
-        wfcfile = 'wfcdw{0}.dat'.format(ik + 1)
-    elif attr['nspin'] == 2 and ispin == 1:
+    elif attr['nspin'] == 2 and ispin == 0:  # spin 0 = up, as the XML eigenvalues (fixed 6 Dec 2026)
         wfcfile = 'wfcup{0}.dat'.format(ik + 1)
+    elif attr['nspin'] == 2 and ispin == 1:
+        wfcfile = 'wfcdw{0}.dat'.format(ik + 1)
     else:
         print('no wfc file found')
 

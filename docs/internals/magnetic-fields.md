@@ -21,7 +21,7 @@ Every validation is a unit test:
 | exchange-like Zeeman | `add_external_fields(Bfield=...)` | −**B**·**S** on site, **B** an energy in eV |
 | orbital motion (vector potential) | `peierls_field(field or flux_quanta)` | Peierls phases on every hopping, Landau gauge |
 | orbital moment of Bloch states | `orbital_moment()` | **m**_n(**k**), μ_B: the itinerant part of the band g-factor |
-| orbital magnetization | `orbital_magnetization(emin, emax, ne)` | **M**(μ) per cell, modern theory |
+| orbital magnetization | `orbital_magnetization(emin, emax, ne, method)` | **M**(μ) per cell: itinerant (Berry phase), atom-centred, or both (modern) |
 | spinor basis | `spinor_basis()` | doubles a spin-degenerate or collinear run to block-ordered spinors |
 
 All the Hamiltonian terms act on `HRs`. Call them before `interpolated_hamiltonian`; each call adds its own field.
@@ -59,8 +59,66 @@ All the Hamiltonian terms act on `HRs`. Call them before `interpolated_hamiltoni
 - **Orbital moment.** m^z_n = (e/ħ) Σ_{m∉D(n)} Im(V^x_nm V^y_mn)/(ε_m − ε_n), with the velocity of
   `gradient_and_momenta`, D_nm term included. States degenerate with n are left out: inside a degenerate group the
   per-band values depend on the basis, but their sum does not.
-- **Magnetization.** **M**(μ) = (g/N_k) Σ f_n [**m**_n + (e/ħ)(μ − ε_n)**Ω**_n], with g = 2 for spin-degenerate
-  bands. In the gap of a Chern insulator, dM/dμ = (e/h)C × area (Středa).
+- **Magnetization.** **M**(μ) = (g/N_k) Σ [f_n **m**_n + (e/ħ) w_n **Ω**_n], with g = 2 for spin-degenerate
+  bands and w_n = k_BT ln[1 + e^{(μ−ε_n)/k_BT}], the grand potential of the state: (μ − ε_n)θ(μ − ε_n) at T = 0,
+  and ∂w_n/∂μ = f_n. In the gap of a Chern insulator, dM/dμ = (e/h)C × area (Středa). Until 5 Dec 2026 the weight
+  was f_n(μ − ε_n), which is right only at T = 0.
+
+### Atom-centred and modern orbital magnetization (5 Dec 2026)
+
+`orbital_magnetization(method=...)`:
+
+| method | what it sums |
+|---|---|
+| `'itinerant'` (default) | the Berry-phase formula above, with the velocity of `gradient_and_momenta` |
+| `'aca'` | the atom-centred moment −μ_B⟨ψ\|**L**_a\|ψ⟩ of the on-site blocks, per atom and per shell |
+| `'modern'` | `'aca'` + `'itinerant'` |
+
+- **Why two parts.** The position operator of a basis of atomic orbitals is the orbital centre plus the position
+  inside the atom. The velocity ∂H/∂**k** of the orbital centres carries the circulation between atoms, the itinerant
+  part. The circulation inside each atom is the angular momentum of the on-site blocks, **L** = **J** − **S** of
+  `orbital_operator`. That is the atom-centred approximation (ACA) of all-electron codes, which restrict it to a
+  muffin-tin sphere. The sum is the orbital magnetization (Nikolaev and Solovyev, PRB 89, 064428 (2014); the form of
+  `orbit_spin_splitting`).
+- **No dipoles in `'modern'`.** The position dipoles of internal projections (the default of `gradient_and_momenta`)
+  add the intra-atomic position to the velocity. In the truncated basis they then carry part of the atomic
+  circulation, through p–d intermediate states, and adding ⟨**L**⟩ counts it twice. `'modern'` raises unless
+  `gradient_and_momenta(position_dipoles=False)` was used (`attr['velocity_dipoles']`).
+- **`inter_site=True`** (6 Dec 2026) replaces the on-site **L** of the atomic orbitals with the angular momentum of
+  PAOFLOW's Löwdin orbitals about their centres, Λ = ½⟨ω_i|(**r** − **τ**_i)×**p** + (**r** − **τ**_j)×**p**|ω_j⟩, for
+  orbitals of the same atom and of different atoms (`hamiltonian/orbital_angular_momentum.py`). It comes from two-centre
+  tables of the atomic orbitals: the overlap S and the momentum **P** = i∇_**d**S, computed like the position dipoles but
+  with the Bessel transforms ∓qJ_l(q) of the gradient. At every k,
+  Λ^bra = S^(−1/2) L S^(1/2) + ε_γαβ W_α P_β S^(−1/2), with W = S^(−1/2)τ̂ − τ̂S^(−1/2) − i∂_k S^(−1/2), and Λ is the
+  Hermitian part. The 'aca' column then holds the dressed on-site part, the same-atom blocks of Λ averaged over k; the
+  rest is written as an extra 'inter-site' column. The option needs norm-conserving pseudopotentials, a DFT projection
+  basis and no `sphere_radius`. For S = 1, Λ is exactly the **L** = **J** − **S** of `orbital_operator`: bcc Fe gives
+  1e-12.
+- **What the inter-site part gives for bcc Fe** (12³ nscf → 64³, `validation/orbital_magnetization_Fe_2026-12-05`):
+  dressed on-site 0.0510 μ_B against 0.0515 for the atomic orbitals, inter-site −0.0060 μ_B (antiparallel).
+  - The inter-site value is the same from 12³ to 64³ and changes by less than 1e-6 with the table parameters.
+  - `'modern'` then gives 0.0564 μ_B instead of 0.0628, so it moves away from Wannier90's `postw90` morb (0.0725; Lopez
+    et al., PRB 85, 014435 (2012)) and Hanke's 0.069.
+  - Over ±3 eV the inter-site part has the shape of the gap to Wannier90 with the opposite sign (correlation −0.94).
+  - The position dipoles in the itinerant velocity add +0.019 μ_B at E_F, with the shape of the gap (+0.85). That
+    increment contains the cross terms between the orbital-centre velocity and the intra-atomic dipoles, and the part of
+    the atomic circulation that the truncated basis carries (see "No dipoles in `'modern'`" above). The cross terms are
+    the likely remainder; they are not computed separately.
+- **`sphere_radius`** (bohr, or a dict per species) weights each shell's on-site **L** with the fraction of its radial
+  density ∫₀^R R²r²dr inside the sphere, to mimic the muffin-tin ACA. The terms between shells of equal l are
+  dropped in that case. Without it, the whole on-site block of each atom counts.
+- **Output.** `<fname>.dat` has μ, then the method's total, the ACA, Σ f **m** and Σ w **Ω** (three columns each),
+  and with `inter_site` the inter-site part.
+  `<fname>_aca_shells.dat` has the blocks, every (atom, shell) and then every atom. The arrays are in
+  `arrays['orbital_magnetization_parts']`.
+- **Sign.** The moments are those of an electron. In a ferromagnet, compare with the physical spin moment
+  −μ_B⟨**σ**⟩. QE prints ⟨**σ**⟩ as the "total magnetization", so for QE's +z the physical moments point along −z.
+- **Sparse runs:** `'itinerant'` only (the mesh pass does not keep the eigenvectors).
+- **Irreducible-wedge nscf.** Use `projectability(k_weights=True)` with `pao_hamiltonian(expand_wedge=True)`, or
+  `PAOFLOW(unfold_kpoints=True)`. With the default plain mean over the stored k-points, the wedge gets a different band
+  count and 'auto' shift than the full grid. For bcc Fe (12³, 163 instead of 1728 k-points, magnetic group 4/mm'm') both
+  routes reproduce the full-grid H(R) to 1e-7 eV and M(μ) to 1e-5 μ_B; the default shift moves M at E_F by 4e-4 μ_B.
+  The Σ f **m** / Σ w **Ω** split depends on the shifted states and on the grid, only their sum is converged.
 
 ### What is not included
 

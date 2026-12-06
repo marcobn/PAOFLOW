@@ -207,16 +207,23 @@ def parse_qe_data_file_schema(data_controller, fname):
         print('Number of electrons: {0:f}'.format(nelec))
         print('Number of bands: {0:d}'.format(nbnds))
 
+    # A fixed-spin-moment run (tot_magnetization with smearing) has one Fermi energy per spin,
+    # <two_fermi_energies>, and no <fermi_energy>.  Each spin's eigenvalues are then taken from
+    # its own Fermi energy: that is the constraining field of the run (a uniform spin-only
+    # Zeeman shift), so one chemical potential at 0 reproduces the constrained occupations.
+    two_ef = None
     ef_text = None
-    try:
+    if bs.find('fermi_energy') is not None:
         ef_text = bs.find('fermi_energy').text
-    except:
+    elif bs.find('two_fermi_energies') is not None and nspin == 2:
+        two_ef = np.array(bs.find('two_fermi_energies').text.split(), dtype=float) * Hart2eV
+    else:
         try:
             ef_text = bs.find('highestOccupiedLevel').text
         except Exception as e:
             print('Fermi energy not located in QE data file.')
             raise e
-    Efermi = float(ef_text) * Hart2eV
+    Efermi = float(ef_text) * Hart2eV if two_ef is None else float(np.mean(two_ef))
 
     kpnts = np.empty((nkpnts, 3), dtype=float)
     kpnt_weights = np.empty((nkpnts), dtype=float)
@@ -230,7 +237,13 @@ def parse_qe_data_file_schema(data_controller, fname):
         eigs[:, i, :] = (
             np.array(k.find('eigenvalues').text.split(), dtype=float).reshape((nspin, nbnds)).T
         )
-    eigs = eigs * Hart2eV - Efermi
+    if two_ef is None:
+        eigs = eigs * Hart2eV - Efermi
+    else:
+        eigs = eigs * Hart2eV - two_ef[np.newaxis, np.newaxis, :]
+        if rank == 0:
+            print('Two Fermi energies (fixed spin moment): up %.6f, down %.6f eV; each spin is measured '
+                  'from its own (constraining field %.6f eV)' % (two_ef[0], two_ef[1], 0.5 * (two_ef[0] - two_ef[1])))  # fmt: skip
 
     if mp_elem is not None:
         mpg = mp_elem.attrib
@@ -299,6 +312,7 @@ def parse_qe_data_file_schema(data_controller, fname):
         ('nkpnts', nkpnts),
         ('nelec', nelec),
         ('Efermi', Efermi),
+        ('two_fermi_energies', None if two_ef is None else [float(v) for v in two_ef]),  # eV, fixed spin moment
         ('omega', omega),
         ('dftSO', dftSO),
         ('dftMAG', dftMag),

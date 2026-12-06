@@ -42,7 +42,11 @@ block records what was built and what was learnt.
   and phase, SU(2) for spinors, $i\sigma_y K$ for time reversal); `PAOFLOW(unfold_kpoints=True)`,
   `pao_hamiltonian_from_save(unfold_kpoints=True)`, `read_nscf(unfold=True)` and the auto-detecting
   `CoarseVertexSetup` make the rest of the pipeline see a full-grid nscf.  Validation in §"Phase 4
-  plans" B: Si 6³ from 16 k, Pb FR 4³ from 8 k with spin-orbit.
+  plans" B: Si 6³ from 16 k, Pb FR 4³ from 8 k with spin-orbit.  Magnetic noncollinear runs
+  (5 Dec 2026): the operations QE marks with `time_reversal` (those that reverse m) map k → −Rk
+  and act antiunitarily even though the global time reversal is off; `full_grid_map` now applies
+  them so (before, the unfolded bcc Fe came out non-magnetic).  Check: Fe FR 12³ from 163 k
+  (4/mm'm'), PAO H(R) equal to the full-grid one to 1.3e-7 eV.
 - **Not done**: USPP/PAW, LSDA, the dvscf real-space interpolation and the polar
   long-range term (phase 4 follow-ons); the integration asset is built locally
   (`.github/assets_generation/elphon/`) and must be uploaded to a release before the CI job runs.
