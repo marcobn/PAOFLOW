@@ -438,7 +438,8 @@ def create_acbn0_inputfile(
             f"paoflow = PAOFLOW.PAOFLOW(outputdir='{outputdir}', savedir='{savedir}', save_overlaps=True, acbn0=True)\n"
         )
         f.write('paoflow.read_atomic_proj_QE()\n')
-        f.write(f'paoflow.projectability(pthr={pthr})\n')
+        # the BZ weights of the k-points: needed on an irreducible wedge
+        f.write(f'paoflow.projectability(pthr={pthr}, k_weights={bool(expand_wedge)})\n')
         f.write(f'paoflow.pao_hamiltonian(write_binary=True,expand_wedge={bool(expand_wedge)})\n')
         f.write('paoflow.finish_execution()\n')
 
@@ -495,7 +496,8 @@ def _create_acbn0_local_basis_inputfile(
         '# Dump the PAO-orbital metadata (PAO order matches the dumped',
         '# Hamiltonian/overlap matrices) so that ACBN0.run_acbn0 can select',
         '# the Hubbard manifold by shell label and build the aligned',
-        '# Gaussian basis.  Columns: index atom_index element l m label',
+        '# Gaussian basis.  Columns: index atom_index element l m label jm',
+        '# (jm: the spinor record label of a fully relativistic basis, -1 otherwise)',
         'import numpy as np',
         "tau = list(arry['tau'])",
         '',
@@ -510,10 +512,12 @@ def _create_acbn0_local_basis_inputfile(
         f"_meta_path = os.path.join({outputdir!r}, 'pao_basis.dat')",
         "with open(_meta_path, 'w') as _fmeta:",
         "    for _i, _b in enumerate(arry['basis']):",
-        "        _fmeta.write('{0} {1} {2} {3} {4} {5}\\n'.format(",
-        "            _i, _atom_index(_b['tau']), _b['atom'], _b['l'], _b['m'], _b['label']))",
+        "        _fmeta.write('{0} {1} {2} {3} {4} {5} {6}\\n'.format(",
+        "            _i, _atom_index(_b['tau']), _b['atom'], _b['l'], _b['m'], _b['label'],",
+        "            _b.get('jm', -1)))",
         '',
-        f'paoflow.projectability(pthr={pthr})',
+        # the BZ weights of the k-points: needed on an irreducible wedge
+        f'paoflow.projectability(pthr={pthr}, k_weights={bool(expand_wedge)})',
         f'paoflow.pao_hamiltonian(write_binary=True, expand_wedge={bool(expand_wedge)})',
         'paoflow.finish_execution()',
         '',

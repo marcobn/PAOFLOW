@@ -362,8 +362,9 @@ class ACBN0_Hartree(_HartreeKernel):
     """
 
     def hartree_energy(self, outputdir):
-        DR_up = self.data['DR_up']
-        DR_dn = self.data['DR_dn']
+        # collinear: DR_up / DR_dn; noncollinear: D_spin (see below)
+        DR_up = self.data.get('DR_up')
+        DR_dn = self.data.get('DR_dn')
         basis = self.data['basis']
         basis_2e = self.data['basis_2e']
 
@@ -444,6 +445,16 @@ class ACBN0_Hartree(_HartreeKernel):
                         else:
                             ERI[a, b, c, d] = eri_dict[(c1, d1, a1, b1)]
 
+        if 'D_spin' in self.data:
+            # Spinor (noncollinear / fully relativistic) density matrix, see
+            # ACBN0._run_acbn0_noncollinear: D[s, t, a, b] in real harmonics
+            # times spin, with the convention of ACBN0.Dk (D = rho^T).
+            payload = self._noncollinear_numerators(ERI, np.asarray(self.data['D_spin']))
+            if self.rank == 0:
+                with open(join(outputdir, 'tmp_uj.pkl'), 'wb') as f:
+                    pickle.dump(payload, f)
+            return
+
         # Sub-block the density matrices to the Hubbard-active shell and
         # exploit the factorisation of the spin sum for U:
         #   U_num = Σ_{abcd} (ab|cd) D^tot_{ab} D^tot_{cd},   D^tot = D↑ + D↓
@@ -473,6 +484,58 @@ class ACBN0_Hartree(_HartreeKernel):
         if self.rank == 0:
             with open(join(outputdir, 'tmp_uj.pkl'), 'wb') as f:
                 pickle.dump({'U': tmp_U, 'J': tmp_J}, f)
+
+    @staticmethod
+    def _noncollinear_numerators(ERI: np.ndarray, D: np.ndarray) -> dict[str, float]:
+        """ACBN0 numerators for a spinor density matrix.
+
+        Parameters
+        ----------
+        ERI : ndarray, shape (n, n, n, n)
+            Real two-electron integrals ``(ab|cd)`` of the Hubbard shell (real harmonics).
+        D : ndarray, shape (2, 2, n, n), complex
+            Renormalized on-site density matrix ``D[s, t, a, b]`` of the shell, spin blocks
+            ``s, t`` (up, down along the quantization axis), in the convention of
+            :meth:`ACBN0.Dk`, ``D = rho^T`` with ``rho_{ab} = sum_v N_v c_{av} c_{bv}^*``.
+
+        Returns
+        -------
+        dict
+            ``'U'``: :math:`\\sum_{abcd} (ab|cd)\\, n_{ab} n_{cd}`, with the charge matrix
+            :math:`n = D^{\\uparrow\\uparrow} + D^{\\downarrow\\downarrow}`;
+            ``'J'``: the Fock exchange of the spinor density matrix,
+            :math:`\\mathrm{Re} \\sum_{st} \\sum_{abcd} (ab|cd)\\, D^{st}_{ad} D^{ts}_{cb}`;
+            ``'J_like'``: its like-spin part (``s = t``); ``'J_flip'``: the rest.
+
+        Notes
+        -----
+        For a real, spin-diagonal ``D`` the like-spin part is the collinear
+        ``sum (ac|bd) [D^up_ab D^up_cd + D^dn_ab D^dn_cd]`` of :meth:`hartree_energy`.
+        With spin-orbit coupling the density matrix in real harmonics is complex: its
+        imaginary part carries the orbital moment, and enters the exchange through
+        ``-Im D Im D``, which the collinear form (``.real``) drops. The sum over ``s, t``
+        keeps the spin off-diagonal blocks, so J does not depend on the spin quantization
+        axis. The imaginary part of the charge matrix drops out of the U sum exactly
+        (``(ab|cd) = (ba|cd)``).
+        """
+        D = np.asarray(D, dtype=complex)
+        n_tot = (D[0, 0] + D[1, 1]).real
+        num_U = float(np.einsum('abcd,ab,cd->', ERI, n_tot, n_tot, optimize=True))
+        like = 0.0 + 0.0j
+        flip = 0.0 + 0.0j
+        for s in range(2):
+            for t in range(2):
+                term = np.einsum('abcd,ad,cb->', ERI, D[s, t], D[t, s], optimize=True)
+                if s == t:
+                    like += term
+                else:
+                    flip += term
+        return {
+            'U': num_U,
+            'J': float((like + flip).real),
+            'J_like': float(like.real),
+            'J_flip': float(flip.real),
+        }
 
 
 class eACBN0_Hartree(_HartreeKernel):
@@ -715,11 +778,24 @@ class ACBN0:
         basispath=None,
         configuration='standard',
         gaussian_threshold=0.01,
+        hubbard_J=False,
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
+        A noncollinear template (``noncolin = .true.``, with or without
+        ``lspinorb``) is supported with ``use_local_basis=True``: the Hubbard
+        shell is rotated from the spinor PAO basis to real harmonics times
+        spin and U, J come from the full spinor density matrix
+        (:meth:`_run_acbn0_noncollinear`).
+
         Parameters
         ----------
+        hubbard_J : bool, optional
+            ``False`` (default): QE receives ``U_eff = U - J`` as ``U`` (the
+            Dudarev form, the ACBN0 convention). ``True``: QE receives ``U``
+            and ``J`` on separate ``U``/``J`` lines of the HUBBARD card (the
+            Liechtenstein form, ``lda_plus_u_kind = 1``), and the
+            self-consistent loop converges both.
         use_local_basis : bool, optional
             When ``True`` the Hubbard occupations are obtained from
             PAOFLOW's internal projection onto the local atomic basis
@@ -845,6 +921,10 @@ class ACBN0:
                 raise ValueError(msg)
 
         self.uVals = {}
+        self.jVals = {}
+        self.hubbard_J = bool(hubbard_J)
+        # Per-orbital U, J (eV) and diagnostics of the last run_acbn0 call.
+        self.last_UJ = {}
         self.vVals = {}
         self.occ_states = {}
         self.occ_values = {}
@@ -859,6 +939,13 @@ class ACBN0:
             self.nspin = int(self.blocks['system']['nspin'])
         else:
             self.nspin = 1
+        noncolin = str(self.blocks['system'].get('noncolin', '.false.'))
+        self.noncolin = noncolin.strip().rstrip(',').strip().lower().strip('.') in ('t', 'true')
+        if self.noncolin and not self.use_local_basis:
+            raise NotImplementedError(
+                'ACBN0 with a noncollinear template needs use_local_basis=True (the projwfc.x '
+                'route reads one channel per spin).'
+            )
 
         # Decide whether PAOFLOW must expand the IBZ wedge to the full BZ.
         # If the nscf was run with nosym=.true. and noinv=.true., QE already
@@ -904,7 +991,12 @@ class ACBN0:
             pp_path = pp
             if not isfile(pp_path) and pseudo_dir:
                 pp_path = join(pseudo_dir, pp)
-            atno, basis, labels = gaussian_fit(pp_path, threshold=self.gaussian_threshold)
+            # j_average: a fully relativistic UPF lists every l > 0 shell twice
+            # (j = l -/+ 1/2); the two-electron integrals take one radial
+            # function per shell, averaged as pw.x does (no effect otherwise).
+            atno, basis, labels = gaussian_fit(
+                pp_path, threshold=self.gaussian_threshold, j_average=True
+            )
             self.basis[ele] = basis
             self.basis_labels[ele] = labels
 
@@ -927,6 +1019,10 @@ class ACBN0:
                     # V <label1> <label2> <atom_idx1> <atom_idx2> <value>
                     _, sym1, sym2, idx1, idx2, vval = tokens
                     self.vVals[(sym1, sym2, int(idx1), int(idx2))] = float(vval)
+
+                elif kind == 'J' and self.hubbard_J:
+                    _, sym, jval = tokens
+                    self.jVals[sym] = float(jval)
 
                 else:
                     # Other HUBBARD entries (J, J0, B, E, ...) are preserved
@@ -1054,6 +1150,14 @@ class ACBN0:
                 print(f'  {k} : {v}')
                 if converged and np.abs(self.uVals[k] - v) > convergence_threshold:
                     converged = False
+            if self.hubbard_J:
+                # Liechtenstein form: run_acbn0 returned U; J converges too.
+                new_J = {k: self.last_UJ[k]['J'] for k in new_U}
+                for k, v in new_J.items():
+                    print(f'  J {k} : {v}')
+                    if np.abs(self.jVals.get(k, 0.0) - v) > convergence_threshold:
+                        converged = False
+                self.jVals = new_J
             print(flush=True)
 
             self.uVals = new_U
@@ -1131,6 +1235,8 @@ class ACBN0:
         card = [self.hubbard_tag]
         for k, v in self.uVals.items():
             card.append(f' U {k} {self._qe_value(v)}')
+            if self.hubbard_J and k in self.jVals:
+                card.append(f' J {k} {self._qe_value(self.jVals[k])}')
 
         # Emit each undirected V channel only once.  QE's HUBBARD card
         # check (PW/src/read_cards.f90, card_hubbard) considers two V
@@ -1396,6 +1502,8 @@ class ACBN0:
                         'l': int(parts[3]),
                         'm': int(parts[4]),
                         'label': parts[5],
+                        # spinor record label (fully relativistic basis); absent in old dumps
+                        'jm': int(parts[6]) if len(parts) > 6 else None,
                     }
                 )
         meta.sort(key=lambda d: d['index'])
@@ -1552,6 +1660,9 @@ class ACBN0:
         coords *= BOHR_RADIUS_ANGS
         nspin = self.nspin
 
+        if self.noncolin:
+            return self._run_acbn0_noncollinear(coords)
+
         kpnts, kwght, Sks, Hks_up, Hks_dw = self.read_ham_data(nspin)
 
         if self.use_local_basis:
@@ -1614,32 +1725,234 @@ class ACBN0:
                 'basis': gauss_basis,
                 'basis_2e': basis_2e,
             }
-            with open(join(self.outputdir, 'data.pkl'), 'wb') as f:
-                pickle.dump(data, f)
-
-            # compute hartree energy in parallel
-            python_exec = self._python_exec()
-            command = f'{self.mpi_hartree} {python_exec} compute_hartree.py'
-            subprocess.run([tok for tok in command.split(' ') if tok], check=True)
-
-            with open(join(self.outputdir, 'tmp_uj.pkl'), 'rb') as f:
-                uj = pickle.load(f)
+            uj = self._hartree_numerators(data)
             num_U = uj['U']
             num_J = uj['J']
 
-            hartree_to_eV = 27.211396132
-            U = U_eff = hartree_to_eV * num_U / den_U
+            U = U_eff = self.HARTREE_TO_EV * num_U / den_U
             if den_J == 0:
                 J = 'Inf'
             else:
-                J = hartree_to_eV * num_J / den_J
+                J = self.HARTREE_TO_EV * num_J / den_J
                 U_eff -= J
 
             with open(f'{orb}_UJ.txt', 'w') as f:
                 f.write(f'U : {U}\nJ : {J}\nU_eff : {U_eff}\n')
 
-            uVals[orb] = U_eff
+            self.last_UJ[orb] = {'U': U, 'J': J, 'U_eff': U_eff}
+            uVals[orb] = U if (self.hubbard_J and J != 'Inf') else U_eff
 
+        return uVals
+
+    #: Hartree to eV, the factor of the ACBN0 U and J.
+    HARTREE_TO_EV = 27.211396132
+
+    def _hartree_numerators(self, data: dict) -> dict:
+        """Pickle ``data`` and run ``compute_hartree.py`` (``mpi_hartree``) on it.
+
+        Returns the numerators that :meth:`ACBN0_Hartree.hartree_energy` writes to
+        ``<outputdir>/tmp_uj.pkl``.
+        """
+        with open(join(self.outputdir, 'data.pkl'), 'wb') as f:
+            pickle.dump(data, f)
+        python_exec = self._python_exec()
+        command = f'{self.mpi_hartree} {python_exec} compute_hartree.py'
+        subprocess.run([tok for tok in command.split(' ') if tok], check=True)
+        with open(join(self.outputdir, 'tmp_uj.pkl'), 'rb') as f:
+            return pickle.load(f)
+
+    @staticmethod
+    def jm_to_real_spin(l: int) -> np.ndarray:
+        """Matrix of the spinor PAOs of one shell in real harmonics times spin.
+
+        Parameters
+        ----------
+        l : int
+            Angular momentum of the shell (``l <= 3``).
+
+        Returns
+        -------
+        W : ndarray, shape (2(2l+1), 2(2l+1)), complex, unitary
+            :math:`\\chi_{j m_j} = \\sum_r W_{j m_j, r} |T_k \\sigma\\rangle`, rows in the
+            record order of :func:`PAOFLOW.projection.do_atwfc_proj.assign_jm`
+            (:math:`j = l - 1/2` then :math:`j = l + 1/2`, increasing :math:`m_j`), columns
+            :math:`r = k + (2l+1)\\sigma` with the real harmonics :math:`T_k` in PAOFLOW's
+            (QE's) order and :math:`\\sigma` = up, down along z. Built from the
+            Clebsch-Gordan and tesseral tables of the projection code, so it carries their
+            phase conventions.
+        """
+        from .projection.do_atwfc_proj import clebsch_jm_matrix, tesseral_to_ylm_matrix
+
+        return clebsch_jm_matrix(l) @ np.kron(np.eye(2), tesseral_to_ylm_matrix(l))
+
+    def _spinor_shell_blocks(self, horb: int, shell_label: str, species: str) -> dict:
+        """PAO indices of the Hubbard shell on every atom of ``species`` (spinor basis).
+
+        Returns ``{atom index: sorted index array}``; each array holds the
+        ``2(2l+1)`` spinor records of the shell. Checks their ``jm`` labels when
+        ``pao_basis.dat`` carries them.
+        """
+        from .projection.do_atwfc_proj import _L_BLOCK_START_JM
+
+        blocks = {}
+        jms = {}
+        for e in self._load_pao_basis_meta():
+            if e['l'] != horb or e['label'].upper() != shell_label or e['elem'] != species:
+                continue
+            blocks.setdefault(e['atom'], []).append(e['index'])
+            jms.setdefault(e['atom'], []).append(e.get('jm'))
+        out = {}
+        size = 2 * (2 * horb + 1)
+        for atom, idx in blocks.items():
+            order = np.argsort(idx)
+            idx = np.asarray(idx)[order]
+            if idx.size != size or np.any(np.diff(idx) != 1):
+                raise RuntimeError(
+                    f'ACBN0 (noncollinear): shell {species}-{shell_label} on atom {atom} has PAO '
+                    f'indices {idx.tolist()}, expected {size} consecutive spinor records.'
+                )
+            jm = [jms[atom][i] for i in order]
+            if all(j is not None and j >= 0 for j in jm):
+                expected = list(range(_L_BLOCK_START_JM[horb], _L_BLOCK_START_JM[horb] + size))
+                if jm != expected:
+                    raise RuntimeError(
+                        f'ACBN0 (noncollinear): jm labels {jm} of {species}-{shell_label} on atom '
+                        f'{atom} are not in the record order {expected} of assign_jm.'
+                    )
+            out[atom] = idx
+        return out
+
+    def _run_acbn0_noncollinear(self, coords: np.ndarray) -> dict:
+        """ACBN0 U and J from a spinor (noncollinear, fully relativistic) PAO Hamiltonian.
+
+        Parameters
+        ----------
+        coords : ndarray, shape (nat, 3)
+            Cartesian positions (Angstrom) from ``scf.out``.
+
+        Returns
+        -------
+        dict
+            Hubbard orbital -> the value QE receives (``U_eff = U - J``, or ``U`` with
+            ``hubbard_J``). U, J and the diagnostics are in :attr:`last_UJ` and in
+            ``<orb>_UJ.txt``.
+
+        Notes
+        -----
+        The PAOFLOW dump (``kham.npy``, ``kovp.npy``) of a fully relativistic run is in
+        spinor PAOs :math:`|l j m_j\\rangle`. The Hubbard shell on every atom of the
+        species is rotated to real harmonics times spin,
+        :math:`H \\to T^\\dagger H T`, :math:`S \\to T^\\dagger S T` with
+        :math:`T = W^*` (:meth:`jm_to_real_spin`); the rotation is exact when the two j
+        components share the radial function and otherwise defines the real-harmonic
+        orbitals as the same combination of the two (the Mulliken weights and the U
+        numerator do not depend on it). Then, as in the collinear formulas (Agapito et al.,
+        PRX 5, 011006 (2015)), with every spinor band holding one electron:
+
+        * renormalized density matrix :math:`D_{ab} = \\sum_{kv} w_k N_{kv} c^*_{a,kv} c_{b,kv}`
+          (:meth:`Dk`, :math:`N_{kv}` the Mulliken weight of the state on the shell, both
+          spin components), kept complex;
+        * numerators (:meth:`ACBN0_Hartree._noncollinear_numerators`): Hartree with the
+          charge matrix, exchange with every spin block,
+          :math:`\\mathrm{Re} \\sum_{st} (ab|cd) D^{st}_{ad} D^{ts}_{cb}`;
+        * denominators (:meth:`_acbn0_denominator`) from the Mulliken occupations
+          :math:`n_{m\\sigma}` of the real-harmonic spin orbitals, spin along z (the
+          magnetization axis of the template).
+
+        For a collinear state without spin-orbit coupling the three steps give the collinear
+        U and J. The two-electron integrals use one j-averaged Gaussian fit per shell
+        (``gaussian_fit(j_average=True)``).
+        """
+        _, kwght, Sks, Hks, _ = self.read_ham_data(1)
+        nawf = Hks.shape[0]
+        if len(self._load_pao_basis_meta()) != nawf:
+            raise RuntimeError(
+                f'ACBN0 (noncollinear): pao_basis.dat lists {len(self._load_pao_basis_meta())} '
+                f'orbitals, the Hamiltonian has {nawf}.'
+            )
+
+        # rotate every Hubbard shell to real harmonics x spin
+        T = np.eye(nawf, dtype=complex)
+        shells = {}
+        for orb in self.uVals:
+            species = orb.split('-')[0]
+            horb = self.hubbard_orbital(orb)
+            blocks = self._spinor_shell_blocks(horb, self._shell_label(orb), species)
+            if not blocks:
+                raise RuntimeError(f'ACBN0 (noncollinear): no PAO orbitals for {orb!r}.')
+            Wc = self.jm_to_real_spin(horb).conj()
+            for idx in blocks.values():
+                T[np.ix_(idx, idx)] = Wc
+            shells[orb] = (species, horb, blocks)
+        Hks = np.einsum('ia,ijk,jb->abk', T.conj(), Hks, T, optimize=True)
+        Sks = np.einsum('ia,ijk,jb->abk', T.conj(), Sks, T, optimize=True)
+        eigvec = self._eigh_all_k(Hks, Sks)
+        kwght = np.asarray(kwght, dtype=float)
+
+        uVals = {}
+        for orb, (species, horb, blocks) in shells.items():
+            n_orb = 2 * horb + 1
+            first = min(blocks)
+            basis_2e = blocks[first]
+            basis_dm = np.concatenate([blocks[a] for a in sorted(blocks)])
+
+            dk, nlm = self.Dk(basis_dm, basis_2e, Hks, Sks, eigvec_cache=eigvec)
+            nlm = np.real(self.Nmm(nlm, Hks, kwght))
+            n_up, n_dn = nlm[:n_orb], nlm[n_orb:]
+            den_U, den_J = self._acbn0_denominator(n_up, n_dn)
+
+            D = np.tensordot(dk, kwght, axes=([2], [0])) / kwght.sum()
+            D_spin = D[np.ix_(basis_2e, basis_2e)].reshape(2, n_orb, 2, n_orb).transpose(0, 2, 1, 3)
+
+            gauss = self._atom_shell_gaussians(
+                species, coords[first - 1], horb, self._shell_label(orb)
+            )
+            if len(gauss) != n_orb:
+                raise RuntimeError(
+                    f'ACBN0 (noncollinear): {len(gauss)} Gaussians for {orb!r}, expected {n_orb}.'
+                )
+            uj = self._hartree_numerators(
+                {'D_spin': D_spin, 'basis': gauss, 'basis_2e': np.arange(n_orb)}
+            )
+
+            U = self.HARTREE_TO_EV * uj['U'] / den_U
+            J = self.HARTREE_TO_EV * uj['J'] / den_J if den_J != 0 else float('inf')
+            U_eff = U - J
+            info = {
+                'U': U,
+                'J': J,
+                'U_eff': U_eff,
+                'J_like_spin': self.HARTREE_TO_EV * uj['J_like'] / den_J
+                if den_J != 0
+                else float('inf'),
+                'num_U': uj['U'],
+                'num_J': uj['J'],
+                'num_J_flip': uj['J_flip'],
+                'den_U': den_U,
+                'den_J': den_J,
+                'n_up': n_up.tolist(),
+                'n_dn': n_dn.tolist(),
+                'N': float(nlm.sum()),
+                'm_spin': float(n_up.sum() - n_dn.sum()),
+            }
+            self.last_UJ[orb] = info
+            with open(f'{orb}_UJ.txt', 'w') as f:
+                f.write(f'U : {U}\nJ : {J}\nU_eff : {U_eff}\n')
+                f.write('# noncollinear ACBN0 (real harmonics x spin along z)\n')
+                keys = (
+                    'J_like_spin',
+                    'num_U',
+                    'num_J',
+                    'num_J_flip',
+                    'den_U',
+                    'den_J',
+                    'N',
+                    'm_spin',
+                )
+                f.writelines(f'{key} : {info[key]}\n' for key in keys)
+                f.write(f'n_up : {" ".join(f"{v:.6f}" for v in n_up)}\n')
+                f.write(f'n_dn : {" ".join(f"{v:.6f}" for v in n_dn)}\n')
+            uVals[orb] = U if self.hubbard_J else U_eff
         return uVals
 
     def getbasis(self, basis, species, lattice, coords):
