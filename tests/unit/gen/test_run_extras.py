@@ -44,7 +44,8 @@ def _config(workdir, answers):
 
 def test_menu_numbers_stay():
     keys = [key for key, _ in pd.PROPERTY_MENU]
-    assert keys.index('spin_susceptibility') == 13 and keys[14:] == EVERYTHING
+    assert keys.index('spin_susceptibility') == 13 and keys[14:24] == EVERYTHING
+    assert keys[24:] == ['orbital_magnetization']  # 7 December 2026, appended after the extras
 
 
 def test_parsers():

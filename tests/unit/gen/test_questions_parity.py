@@ -474,6 +474,7 @@ BUILDER_ONLY_KEYS: dict[str, set[str]] = {
     # a model has no coupled response and no molecule (keys of the shared non-linear builder)
     'tb_model': {
         'shc_atoms',  # atoms of a save (the spin Hall projection of the run workflow)
+        'om_method',  # the orbital magnetization of the run workflow (not on the model menu)
         'coupled_components',
         'coupled_emax',
         'coupled_emin',
@@ -603,6 +604,18 @@ RUN_NEW_SCENARIOS = {
         'Enter a comma': '14',
         'methods (comma separated': 'bare, stoner, alda',
         'also look for an ordered moment': 'y',
+    },
+    # the orbital magnetization (7 December 2026), appended after the extras: in the standard
+    # run, and with a velocity property (its own instance, no position dipoles)
+    'orbital_magnetization': {
+        'Enter a comma': '25',
+        'method (modern': 'aca',
+        'electronic temperature': '300',
+        'sphere radius of the atom-centred': '2.2',
+    },
+    'orbital_magnetization_separate': {
+        'Enter a comma': '7 25',
+        'Löwdin orbitals with the inter-site': 'y',
     },
     # the properties of the example cases (16 November 2026): every new menu entry; the menus
     # are the properties, the atoms of the site projection and the scattering channels

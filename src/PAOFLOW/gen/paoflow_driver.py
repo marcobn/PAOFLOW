@@ -40,6 +40,8 @@ import re
 import sys
 from pathlib import Path
 
+from .questions import orbital_magnetization as om
+from .questions.orbital_magnetization import MENU_ENTRY as OM_MENU_ENTRY
 from .questions.run_extras import EXTRA_PROPERTY_MENU
 from .run_extras_driver import (
     RUN_MODIFIERS,
@@ -380,6 +382,7 @@ PROPERTY_MENU = [
         'Spin susceptibility (Pauli, Stoner, LSDA grid) and Stoner instability',
     ),
     *EXTRA_PROPERTY_MENU,
+    OM_MENU_ENTRY,  # 7 December 2026, appended so the earlier menu numbers stay
 ]
 SPIN_PROPERTIES = {'spin_texture', 'spin_Hall'}
 # Properties that read an explicit (emin, emax) energy window.
@@ -391,6 +394,7 @@ ENERGY_WINDOW_PROPERTIES = {
     'anomalous_Hall',
     'linear_response',
     'rashba_edelstein',
+    'orbital_magnetization',
 }
 
 
@@ -683,6 +687,10 @@ def build_run_script(cfg):
     """Assemble a full property-run main.py from the collected config."""
     props = cfg['properties']
     separate = ('optical', 'emissivity', 'nonlinear', 'spin_susceptibility', 'doped_transport')
+    has_om = 'orbital_magnetization' in props
+    has_separate_om = om.separate_run(cfg)
+    if has_separate_om:
+        separate += ('orbital_magnetization',)
     standard_props = [p for p in props if p not in separate and p not in RUN_MODIFIERS]
     has_doped = 'doped_transport' in props
     has_optical = 'optical' in props or 'emissivity' in props
@@ -748,6 +756,8 @@ def build_run_script(cfg):
         lines.extend(_nonlinear_constant_lines(cfg))
     if has_spin_response:
         lines.extend(_spin_response_parts(cfg)[0])
+    if has_om:
+        lines.extend(om.constant_lines(cfg))
 
     # ---- basis generation --------------------------------------------- #
     lines.append(BASIS_GEN_BLOCK)
@@ -843,6 +853,14 @@ def build_run_script(cfg):
     if has_spin_response:
         lines.extend(_spin_response_parts(cfg)[1])
 
+    # ---- orbital magnetization without dipoles (own instance) ----------- #
+    if has_separate_om:
+        lines.extend(
+            om.separate_run_lines(
+                _projection_lines(cfg, configuration='STD_BASIS'), _interpolation_argument(cfg)
+            )
+        )
+
     # ---- doped semiconductor (smearing=None) ---------------------------- #
     lines.extend(
         doped_transport_run_lines(
@@ -870,6 +888,8 @@ def build_run_script(cfg):
         lines.append('    run_nonlinear()')
     if has_spin_response:
         lines.append('    run_spin_response()')
+    if has_separate_om:
+        lines.append('    run_orbital_magnetization()')
     if has_doped:
         lines.append('    run_doped_transport()')
     if not (standard_props or has_optical or has_nonlinear or has_spin_response or has_doped):
@@ -994,9 +1014,18 @@ def _emit_standard_properties(props, needs_spin, cfg):
         # spinful model) when it is not there yet.
         body.append('    p.spin_texture()')
 
+    # the itinerant part of the orbital magnetization reads the velocity of the orbital centres;
+    # with other velocity properties (default dipoles) it runs in run_orbital_magnetization()
+    om_here = 'orbital_magnetization' in selected and not om.separate_run(cfg)
+    no_dipoles = om_here and cfg.get('om_method') != 'aca'
     if 'transport' in selected and cfg.get('do_hall'):
         body.append(
-            '    p.gradient_and_momenta(band_curvature=True)  # the Hall and Nernst tensors'
+            '    p.gradient_and_momenta(band_curvature=True%s)  # the Hall and Nernst tensors'
+            % (', position_dipoles=False' if no_dipoles else '')
+        )
+    elif no_dipoles:
+        body.append(
+            '    p.gradient_and_momenta(position_dipoles=False)  # the velocity of the orbital centres'
         )
     else:
         body.append('    p.gradient_and_momenta()')
@@ -1030,6 +1059,8 @@ def _emit_standard_properties(props, needs_spin, cfg):
             body.append('                ne=NE, write_to_file=True)')
     if 'rashba_edelstein' in selected:
         body.append('    p.rashba_edelstein(emin=EMIN, emax=EMAX, ne=NE)')
+    if om_here:
+        body.extend(om.call_lines())
 
     if 'sparse' in cfg['properties'] and len(body) > mesh_start:
         # one mesh pass for all of them; apart, each property the last pass lacks costs a pass
@@ -2354,6 +2385,46 @@ def build_plot_script(cfg):
             ]
         funcs += _plot_func('plot_berry_curvature', berry_body)
         menu.append(('Berry curvature', 'plot_berry_curvature'))
+
+    if 'orbital_magnetization' in props:
+        funcs += _plot_func(
+            'plot_orbital_magnetization',
+            [
+                '# orbital_magnetization.dat: mu - E_F (eV), then x y z of the total M, the',
+                '# atom-centred part, sum f m, sum w Omega (and the inter-site part with',
+                '# OM_INTER_SITE), mu_B per cell. The z components; parts the method leaves out',
+                '# are zero and not drawn.',
+                'import numpy as np',
+                'import matplotlib.pyplot as plt',
+                '',
+                "f = _one('orbital_magnetization.dat')",
+                'if _missing(f):',
+                '    return',
+                'data = np.atleast_2d(np.loadtxt(f))',
+                "parts = [('total M', 1, 'k', '-'), ('atom-centred', 4, 'C0', '--'),",
+                "         (r'$\\Sigma\\, f m$', 7, 'C1', '-.'), (r'$\\Sigma\\, w \\Omega$', 10, 'C2', ':')]",
+                'if data.shape[1] >= 16:',
+                "    parts.append(('inter-site', 13, 'C3', (0, (5, 1, 1, 1))))",
+                'fig, ax = plt.subplots()',
+                "fig.suptitle('Orbital magnetization')",
+                'for i, (label, col, color, style) in enumerate(parts):',
+                '    mz = data[:, col + 2]',
+                '    if i and not np.any(mz):',
+                '        continue',
+                '    ax.plot(data[:, 0], mz, color=color, ls=style, lw=2.0 if i == 0 else 1.3,',
+                '            label=label)',
+                "ax.axvline(0.0, color='0.7', lw=0.8, zorder=0)",
+                "ax.axhline(0.0, color='0.7', lw=0.8, zorder=0)",
+                'ax.set_xlim(*_ewin())',
+                'if _ylim() is not None:',
+                '    ax.set_ylim(*_ylim())',
+                "ax.set_xlabel(r'$\\mu - E_F$ (eV)')",
+                "ax.set_ylabel(r'$M_z$ ($\\mu_B$ per cell)')",
+                'ax.legend()',
+                'plt.show()',
+            ],
+        )
+        menu.append(('Orbital magnetization M_z', 'plot_orbital_magnetization'))
 
     if has_optical:
         # Each optical quantity written by dielectric_tensor() gets its own
