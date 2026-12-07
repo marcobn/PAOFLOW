@@ -26,6 +26,7 @@ def compute_kpoint_self_energies(
     transfer_thr: float,
     nfailx: int,
     surface: bool,
+    surface_termination: str = 'top',
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128], int]:
     r"""Compute lead self-energies at one ``(E, k)`` point.
 
@@ -63,6 +64,9 @@ def compute_kpoint_self_energies(
     surface : bool
         Surface mode: only the left self-energy enters the surface Green's
         function, so the right lead is skipped and ``sigma_R`` is zero.
+    surface_termination : {'top', 'bottom'}, optional
+        Surface mode only: ``'bottom'`` keeps the right self-energy instead
+        (``sigma_L`` is zero), exposing the other face of the conductor.
 
     Returns
     -------
@@ -109,6 +113,7 @@ def compute_kpoint_self_energies(
         fail_limit=nfailx,
         verbose=False,
         surface=surface,
+        surface_termination=surface_termination,
     )
 
     niter_sum = niter_R + (niter_L if not leads_are_identical else 0)
@@ -122,6 +127,7 @@ def compute_kpoint_green(
     sigma_R: NDArray[np.complex128] | None,
     delta: float,
     surface: bool,
+    surface_termination: str = 'top',
 ) -> NDArray[np.complex128]:
     r"""Compute the conductor retarded Green's function at one k-point.
 
@@ -143,6 +149,9 @@ def compute_kpoint_green(
     surface : bool
         If ``True``, compute the surface Green's function (right self-energy
         excluded).
+    surface_termination : {'top', 'bottom'}, optional
+        Surface mode only: ``'bottom'`` excludes the left self-energy instead
+        of the right one.
 
     Returns
     -------
@@ -158,7 +167,8 @@ def compute_kpoint_green(
     """
     return compute_conductor_green_function(
         blc_00C=blc_00C,
-        sigma_l=sigma_L,
+        # surface mode: the kernel subtracts only sigma_l, the self-energy of the bulk side
+        sigma_l=sigma_R if surface and surface_termination == 'bottom' else sigma_L,
         sigma_r=sigma_R if not surface else None,
         delta=delta,
         surface=surface,

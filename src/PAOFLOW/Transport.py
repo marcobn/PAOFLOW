@@ -322,6 +322,7 @@ class Transport:
         ibrav: int | None = None,
         dk: float = 0.01,
         nk_path: int | None = None,
+        termination: str = 'top',
     ) -> None:
         r"""Enable the surface-projected band structure and set its k-path.
 
@@ -353,12 +354,25 @@ class Transport:
             k-point spacing along the path. Ignored when ``nk_path`` is given.
         nk_path : int or None, optional
             Target number of k-points along the path.
+        termination : {'top', 'bottom'}, optional
+            Which face of the conductor cell is the free surface. ``'top'``
+            (default) puts the bulk below the cell, so the atoms at the highest
+            coordinate along the transport direction face the vacuum.
+            ``'bottom'`` puts the bulk above it, so the atoms at the lowest
+            coordinate face the vacuum.
+
+        Raises
+        ------
+        ValueError
+            If ``termination`` is neither ``'top'`` nor ``'bottom'``.
 
         Notes
         -----
         Surface bands need a genuine transverse ``R``-grid to disperse; this is
         supplied automatically from the DFT Monkhorst-Pack mesh.
         """
+        if termination not in ('top', 'bottom'):
+            raise ValueError(f"termination must be 'top' or 'bottom', got {termination!r}")
         self._surface_bands_config = {
             'surface_bands': True,
             'surface_band_path': band_path,
@@ -366,6 +380,7 @@ class Transport:
             'surface_ibrav': ibrav,
             'surface_dk': dk,
             'surface_nk_path': nk_path,
+            'surface_termination': termination,
         }
         if self.conductor_data is not None:
             sb = self.conductor_data.surface_bands
@@ -375,6 +390,7 @@ class Transport:
             sb.ibrav = ibrav
             sb.dk = dk
             sb.nk_path = nk_path
+            sb.termination = termination
             self.conductor_data.advanced.surface = True
         self.results = None
 
