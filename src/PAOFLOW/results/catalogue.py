@@ -327,6 +327,20 @@ KINDS: tuple[Kind, ...] = (
         y=('Matrix element', 'eV'),
     ),
     Kind(
+        'hamiltonian_win',
+        'Cell, atoms and orbitals of the PAO Hamiltonian (Wannier90 {name}.win)',
+        ELECTRONIC,
+        r'(?P<name>.+)\.win',
+        'text',
+    ),
+    Kind(
+        'hamiltonian_centres',
+        'Orbital centres of the PAO Hamiltonian (Wannier90 {name}_centres.xyz)',
+        ELECTRONIC,
+        r'(?P<name>.+)_centres\.xyz',
+        'text',
+    ),
+    Kind(
         'fermi_sheet',
         'Fermi-surface sheets (pyskeaf)',
         QO,

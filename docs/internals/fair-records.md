@@ -105,7 +105,10 @@ four ordinary words ("in units of the"). The credits are on the user page
 (`docs/studio/run-records.md`).
 
 Terms with no shared counterpart stay local with their definition. NOMAD's dataset-level terms
-are added when their addresses resolve (they did not on 2026-11-19).
+are added when their addresses resolve (they did not on 2026-11-19). On 2026-12-07 the address of
+NOMAD's `HoppingMatrix` (`http://fairmat-nfdi.eu/taxonomy/HoppingMatrix`, the counterpart of the
+two Hamiltonian terms) still returned 404, and QUDT has no unit for the bohr (only the constant
+`BohrRadius`), so lengths in bohr carry the quantity kind `Length` and no unit address.
 
 ## `paoflow-pack` and `paoflow-unpack`
 

@@ -619,7 +619,8 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
     )
     formats = {'.md': 'text/markdown', '.json': 'application/json', '.py': 'text/x-python'}
     formats.update({'.xml': 'application/xml', '.npz': 'application/octet-stream'})
-    formats.update(dict.fromkeys(('.dat', '.in', '.txt', '.upf', '.bxsf', '.xsf'), 'text/plain'))
+    text = ('.dat', '.in', '.txt', '.upf', '.bxsf', '.xsf', '.win', '.xyz')
+    formats.update(dict.fromkeys(text, 'text/plain'))
     roles = {'output': 'Output', 'input': 'Input', 'script': 'Driver script'}
     kinds = set()
     for name, entry in sorted(files.items()):

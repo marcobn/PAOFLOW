@@ -2106,6 +2106,11 @@ class PAOFLOW:
             Writes ``fname``: the matrix elements :math:`H_{\\mu\\nu}(\\mathbf{R})` (eV) on the
             lattice vectors of the k mesh, which ``tbmodels.Model.from_wannier_files`` reads (the
             tight-binding models of Z2Pack, :meth:`find_weyl_points`, :meth:`mirror_chern_number`).
+            Beside it, the Wannier90 files of the same seedname (``hamiltonian.dat`` and
+            ``z2pack_hr.dat`` give ``hamiltonian`` and ``z2pack``): ``<seedname>.win`` with the
+            cell, the atoms and one projection per orbital, and ``<seedname>_centres.xyz`` with
+            the orbital centres (:mod:`PAOFLOW.writers.wannier90`). With them tbmodels places
+            each orbital on its atom (``win_file=``, ``xyz_file=``).
         """
         try:
             self.data_controller.write_HRs(fname)

@@ -58,6 +58,7 @@ LANDAUER = subject('9c19d585-8eec-411b-af4c-0412fb91e670')
 DHVA = (subject('2f031f28-5911-407e-8bce-149e70acf79b'),)
 ARPES = (subject('a4074854-ac2f-4771-9451-0ce9bbad43ce'),)
 DFT_U = (subject('ffcb7c9c-2fd2-4caa-ac0e-9832b20fc351'),)
+TIGHT_BINDING = subject('5e2e9bde-5b3f-4239-80bf-378c5e279976')
 
 #: term -> (definition, addresses of the shared terms it corresponds to).
 TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -113,16 +114,28 @@ TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
     'hamiltonian': (
         'Real-space PAO Hamiltonian in the Wannier90 hr.dat text layout: every matrix element '
         'between two orbitals on every lattice vector of the k-grid, real and imaginary part in '
-        'eV, one file per spin channel. Energies are on the scale of the Hamiltonian of the run, '
-        'and the file names neither the cell nor the orbitals.',
-        (),
+        'eV, one file per spin channel. Energies are on the scale of the Hamiltonian of the run. '
+        'The cell, the atoms and the orbitals are in the Wannier90 files of the same seedname '
+        '(terms hamiltonian_win and hamiltonian_centres).',
+        (qudt('Energy'), TIGHT_BINDING),
+    ),
+    'hamiltonian_win': (
+        'Wannier90 input file of a PAO Hamiltonian: the number of orbitals, whether they are '
+        'spinors, the cell and the atoms in bohr, and one projection per orbital (site, l and '
+        'the real spherical harmonic) in the order of the Hamiltonian.',
+        (qudt('LatticeVector'), qudt('ParticlePositionVector'), TIGHT_BINDING),
+    ),
+    'hamiltonian_centres': (
+        'Wannier90 centres file of a PAO Hamiltonian: the centre of each orbital, which is its '
+        'atom, then the atoms, in angstrom.',
+        (qudt('ParticlePositionVector'), TIGHT_BINDING),
     ),
     'hamiltonian_bonds': (
         'Real-space PAO Hamiltonian of the base cell as a list of bonds in NumPy format: orbital '
         'pair, lattice vector, complex matrix element in eV, bond vector and length in bohr, with '
         'the cell, the atomic positions, the label of each orbital and the truncation that was '
         'applied.',
-        (),
+        (qudt('Energy'), qudt('Length'), TIGHT_BINDING),
     ),
     'fermi_sheet': (
         'Energies of a single band on the k-grid in BXSF format, the input of pyskeaf.',

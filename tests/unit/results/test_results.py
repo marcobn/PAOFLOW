@@ -87,6 +87,8 @@ def test_discovery_of_the_silicon_reference():
         ('hamiltonian.dat_1', '.', 'hamiltonian'),
         ('sparse_hamiltonian.npz', '.', 'hamiltonian_bonds'),
         ('hamiltonian.npz', '.', 'hamiltonian_bonds'),
+        ('hamiltonian.win', '.', 'hamiltonian_win'),
+        ('z2pack_centres.xyz', '.', 'hamiltonian_centres'),
     ],
 )
 def test_file_kinds(name, folder, kind):
