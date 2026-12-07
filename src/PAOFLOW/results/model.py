@@ -48,8 +48,9 @@ class Kind:
     columns : tuple, optional
         Column groups of multi-column files: ``((title, unit, (column indices)), ...)``; the first
         group is shown by default.  Column 0 is the x axis.
-    column_names : tuple of str, optional
-        Names of the y columns (the series of the ``columns`` family).
+    column_names : tuple of str or callable, optional
+        Names of the y columns (the series of the ``columns`` family), or
+        ``column_names(header, count) -> list of str or None`` for names read from the header.
     priority : int, optional
         Lower values are matched first.
     gpao : str, optional
@@ -75,7 +76,7 @@ class Kind:
     exclude: str | None = None
     zero: str | None = None
     columns: tuple = ()
-    column_names: tuple[str, ...] = ()
+    column_names: tuple[str, ...] | Callable[[list[str], int], list[str] | None] = ()
     priority: int = 50
     gpao: str | None = None
     describe: Callable[[dict], tuple[str, str, str]] | None = None

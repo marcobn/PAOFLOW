@@ -9,6 +9,8 @@ absorption) are told apart by the pattern and the folder.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from .model import Kind
 
 E = ('Energy', 'eV')
@@ -138,6 +140,56 @@ def _velocity(groups: dict) -> tuple[str, str, str]:
     direction = 'xyz'[int(groups['direction'])] if groups.get('direction', '').isdigit() else ''
     return 'Band velocity v_%s' % direction, 'v_%s' % direction, 'a.u.'
 
+
+#: Orbital magnetization (``orbital_magnetization.dat``): the parts of the columns, in file order.
+OM_PARTS = (
+    ('M', 'Orbital magnetization M'),
+    ('ACA', 'Atom-centred part (ACA)'),
+    ('Σ f m', 'Moment term Σ f m'),
+    ('Σ w Ω', 'Berry term Σ w Ω'),
+    ('inter-site', 'Inter-site part'),
+)
+OM_UNIT = 'μB/cell'
+
+
+def _om_column_groups() -> tuple:
+    """Quantity choices: M_z first, then z of every part, then each part's x y z."""
+    z = [1 + 3 * p + 2 for p in range(len(OM_PARTS))]
+    groups = [(OM_PARTS[0][1] + ', z', OM_UNIT, (z[0],)), ('M_z and its parts', OM_UNIT, tuple(z))]
+    for p, (_short, title) in enumerate(OM_PARTS):
+        for c, axis in ((2, 'z'), (0, 'x'), (1, 'y')):
+            if p or c != 2:
+                groups.append((f'{title}, {axis}', OM_UNIT, (1 + 3 * p + c,)))
+    return tuple(groups)
+
+
+def _om_column_names(header: list[str], count: int) -> list[str] | None:
+    return [f'{OM_PARTS[i // 3][0]} {"xyz"[i % 3]}' for i in range(count)]
+
+
+def _om_shell_column_names(header: list[str], count: int) -> list[str] | None:
+    """``Fe1:3D z``: the block labels of the header (``mu (eV)   Fe1:3S   ...   Fe1``)."""
+    for line in header:
+        tokens = [t for t in line.split() if t]
+        if tokens[:2] == ['mu', '(eV)'] and 3 * (len(tokens) - 2) == count:
+            return [f'{label} {axis}' for label in tokens[2:] for axis in 'xyz']
+    return None
+
+
+def _om_title(base: str) -> Callable[[dict], tuple[str, str, str]]:
+    def describe(groups: dict) -> tuple[str, str, str]:
+        name = groups.get('name', '').strip('_')
+        title = base if name in ('', 'orbital_magnetization') else f'{base} ({name})'
+        return title, 'M', OM_UNIT
+
+    return describe
+
+
+#: Generic tables recognised by their first header line (custom ``fname`` of the writer).
+HEADER_KINDS = (
+    (r'#\s*method (?:itinerant|aca|modern); mu_B per cell', 'orbital_magnetization'),
+    (r'#\s*atom-centred moment -mu_B <L> per block', 'orbital_magnetization_shells'),
+)
 
 KINDS: tuple[Kind, ...] = (
     Kind(
@@ -426,6 +478,33 @@ KINDS: tuple[Kind, ...] = (
         ELECTRONIC,
         r'spin_susceptibility\.dat',
         'text',
+    ),
+    Kind(
+        'orbital_magnetization',
+        '{title}',
+        ELECTRONIC,
+        r'(?P<name>.*?)orbital_magnetization\.dat',
+        'columns',
+        x=('μ − E_F', 'eV'),
+        zero='x',
+        columns=_om_column_groups(),
+        column_names=_om_column_names,
+        describe=_om_title('Orbital magnetization'),
+    ),
+    Kind(
+        'orbital_magnetization_shells',
+        '{title}',
+        ELECTRONIC,
+        r'(?P<name>.*?)_aca_shells\.dat',
+        'columns',
+        x=('μ − E_F', 'eV'),
+        zero='x',
+        columns=tuple(
+            (f'{axis} component', OM_UNIT, tuple(range(1 + c, 301, 3)))
+            for c, axis in ((2, 'z'), (0, 'x'), (1, 'y'))
+        ),
+        column_names=_om_shell_column_names,
+        describe=_om_title('Atom-centred orbital moment by shell'),
     ),
     Kind('z2', 'Z2 invariants', HALL, r'Z2\.dim', 'text'),
     Kind('berry_phase', 'Berry phase', HALL, r'.*berry_phase.*\.dat', 'columns', x=('index', '')),

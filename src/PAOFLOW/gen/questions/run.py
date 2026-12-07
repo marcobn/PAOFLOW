@@ -5,6 +5,7 @@ from __future__ import annotations
 from .common import COMMON_ITEMS, COMMON_OVERRIDES, assemble_common, from_save
 from .linear_response import assemble_linear_response, linear_response_items
 from .model import Answers, Context, Note, Question, Workflow, gated
+from .orbital_magnetization import assemble_orbital_magnetization, orbital_magnetization_items
 from .run_extras import RUN_EXTRA_ITEMS, SHC_ATOMS, assemble_run_extras, sparse_conflicts
 from .spin_response import assemble_spin_response, spin_response_items
 
@@ -29,6 +30,19 @@ def _needs_energy_window(answers: Answers, context: Context) -> bool:
     from ..paoflow_driver import ENERGY_WINDOW_PROPERTIES
 
     return any(p in ENERGY_WINDOW_PROPERTIES for p in _properties(answers))
+
+
+def _window_default(value, om_value):
+    """Default of EMIN, EMAX or NE: the orbital-magnetization window (the defaults of
+    :meth:`PAOFLOW.PAOFLOW.PAOFLOW.orbital_magnetization`) when no other property reads it."""
+
+    def default(answers: Answers, context: Context):
+        from ..paoflow_driver import ENERGY_WINDOW_PROPERTIES
+
+        window = [p for p in _properties(answers) if p in ENERGY_WINDOW_PROPERTIES]
+        return om_value if window == ['orbital_magnetization'] else value
+
+    return default
 
 
 def _property_choices(answers: Answers, context: Context) -> list[tuple[str, str]]:
@@ -474,7 +488,7 @@ RUN_ITEMS = (
         'emin',
         '  EMIN',
         kind='float',
-        default=-8.0,
+        default=_window_default(-8.0, -1.0),
         when=_needs_energy_window,
         unit='eV',
         section=GRIDS,
@@ -483,7 +497,7 @@ RUN_ITEMS = (
         'emax',
         '  EMAX',
         kind='float',
-        default=4.0,
+        default=_window_default(4.0, 1.0),
         when=_needs_energy_window,
         unit='eV',
         section=GRIDS,
@@ -492,7 +506,7 @@ RUN_ITEMS = (
         'ne',
         '  NE (number of energy points)',
         kind='int',
-        default=1000,
+        default=_window_default(1000, 201),
         when=_needs_energy_window,
         section=GRIDS,
     ),
@@ -532,6 +546,7 @@ RUN_ITEMS = (
     *spin_response_items(lambda a, c: 'spin_susceptibility' in _properties(a)),
     SHC_ATOMS,
     *RUN_EXTRA_ITEMS,
+    *orbital_magnetization_items(lambda a, c: 'orbital_magnetization' in _properties(a)),
     Question(
         'plot',
         'Also generate a plotting script (plot.py)?',
@@ -663,6 +678,8 @@ def assemble_run_from_common(common: dict, answers: Answers) -> dict:
     if 'spin_susceptibility' in props:
         assemble_spin_response(cfg, answers)
     assemble_run_extras(cfg, answers)
+    if 'orbital_magnetization' in props:
+        assemble_orbital_magnetization(cfg, answers)
     cfg['plot'] = answers['plot']
     return cfg
 
@@ -670,8 +687,8 @@ def assemble_run_from_common(common: dict, answers: Answers) -> dict:
 RUN = Workflow(
     name='run',
     title='Property run',
-    description='Bands, DOS, transport, Hall, topology, optics, non-linear optics and the spin '
-    'susceptibility from a QE save (main.py and plot.py).',
+    description='Bands, DOS, transport, Hall, topology, optics, non-linear optics, the spin '
+    'susceptibility and the orbital magnetization from a QE save (main.py and plot.py).',
     items=COMMON_ITEMS + RUN_ITEMS,
     assemble=assemble_run,
     overrides=COMMON_OVERRIDES,

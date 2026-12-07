@@ -148,7 +148,7 @@ def read_save_summary(savedir: str) -> dict[str, Any] | None:
     dict or None
         ``prefix``, ``formula``, ``nat``, ``species`` (name, mass, pseudo file and its UPF
         header), ``alat_bohr``, ``cell_bohr``, ``bravais_index``, ``lsda``, ``noncolin``,
-        ``spinorbit``, ``nbnd``, ``nelec``, ``fermi_energy_ev``, ``homo_ev``, ``lumo_ev``,
+        ``spinorbit``, ``magnetic`` (lsda, or noncolin with magnetization), ``nbnd``, ``nelec``, ``fermi_energy_ev``, ``homo_ev``, ``lumo_ev``,
         ``gap_ev``, ``occupations``, ``kgrid``, ``nks``, ``functional``, ``metal``,
         ``two_dimensional``, ``augmented`` (any US/PAW pseudopotential), ``atoms`` (the species
         label of every atom, in the order of the save) and ``lowest_band_ev`` (the bottom of the
@@ -205,6 +205,8 @@ def read_save_summary(savedir: str) -> dict[str, Any] | None:
         if values.text and values.text.split()
     ]
     smearing = output.find('band_structure/smearing')
+    # a noncollinear run without magnetization (time-reversal symmetric) has do_magnetization false
+    domag = output.find('magnetization/do_magnetization')
     return {
         'prefix': os.path.splitext(os.path.basename(os.path.normpath(savedir)))[0],
         'formula': _formula(names),
@@ -218,6 +220,8 @@ def read_save_summary(savedir: str) -> dict[str, Any] | None:
         'lsda': _bool(bands.find('lsda')),
         'noncolin': _bool(bands.find('noncolin')),
         'spinorbit': _bool(bands.find('spinorbit')),
+        'magnetic': _bool(bands.find('lsda'))
+        or (_bool(bands.find('noncolin')) and (domag is None or _bool(domag))),
         'nbnd': int(bands.findtext('nbnd') or 0),
         'nelec': _float(bands.find('nelec')),
         'fermi_energy_ev': fermi * HARTREE_EV if fermi is not None else None,

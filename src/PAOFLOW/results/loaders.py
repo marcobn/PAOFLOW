@@ -173,7 +173,11 @@ def load_curve(ref: DatasetRef, root: str, options: dict) -> Dataset:
 
 
 def _column_names(kind: Kind, header: list[str], count: int) -> list[str]:
-    if kind.column_names and len(kind.column_names) == count:
+    if callable(kind.column_names):
+        names = kind.column_names(header, count)
+        if names and len(names) == count:
+            return list(names)
+    elif kind.column_names and len(kind.column_names) == count:
         return list(kind.column_names)
     for line in header:
         match = re.search(r'=\s*([-+\d.eE\s]+)$', line)

@@ -177,6 +177,33 @@ are unchanged (the parity tests run as before; coverage scenarios `extras_everyt
 - **Spin Hall on atoms** (`shc_atoms`, GUI only): `spin_Hall(..., shc_proj=SHC_ATOMS)`.
 - For 2D runs the dense grid is `NFFT = (n, n, 1)`: nothing to interpolate across the vacuum.
 
+Added on 7 December 2026, menu entry 25 of workflow B (`PAOFLOW.gen.questions.orbital_magnetization`), after the
+extras so the other numbers stay: **orbital magnetization** (`orbital_magnetization`).
+- **Questions:**
+  - the method: `modern` (atom-centred moment plus the itinerant part, the default), `aca` or `itinerant`;
+  - the temperature;
+  - under *advanced*, the radius of the muffin-tin ACA and the Löwdin inter-site terms (whole orbitals, saves
+    without US/PAW).
+
+  With `projwfc.x` projections or the sparse backend only `itinerant` is offered: the atom-centred moment needs the
+  projection basis and the eigenvectors of every k-point. A note warns when the save gives M = 0 by symmetry:
+  spin-degenerate, noncollinear without magnetization, or a magnet without spin-orbit.
+- **Window:** EMIN, EMAX, NE; their defaults become those of the method (−1, 1, 201) when no other property reads
+  them.
+- **Mapping:** `orbital_magnetization(emin=EMIN, emax=EMAX, ne=NE, temperature=OM_TEMPERATURE, method=OM_METHOD,
+  sphere_radius=OM_SPHERE_RADIUS, inter_site=OM_INTER_SITE)`, last in `run_properties`. The itinerant part needs
+  the velocity of the orbital centres, so the gradients become `gradient_and_momenta(position_dipoles=False)`.
+- **Separate run:** with a property that reads the interband velocity with the default dipoles (transport, the
+  Hall terms, linear response, Rashba–Edelstein) and the internal projections, it runs instead in
+  `run_orbital_magnetization()` on its own instance. `pao_eigh` and the gradients delete the Hamiltonians they
+  consume, so the gradients cannot be recomputed in place.
+- **plot.py:** "Orbital magnetization M_z" plots the total and its parts against μ − E_F.
+- **Results:**
+  - kinds `orbital_magnetization` (quantity selector: M_z first, then M_z with its parts, then every part's x, y,
+    z; μB per cell against μ − E_F) and `orbital_magnetization_shells` (one curve per block of the header, e.g.
+    `Fe1:3D z`);
+  - files with a custom `fname` are recognised by their first header line (`HEADER_KINDS`).
+
 **Workflow H — Landauer** (`landauer`, 15 November 2026; `PAOFLOW.gen.questions.landauer`): bulk transmission or a
 conductor whose first and last atomic layers are the leads, the transverse k mesh, the energy grid, the current
 from the zero-bias transmission and the self-consistent finite-bias current. Since 16 November also the principal

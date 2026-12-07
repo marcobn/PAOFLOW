@@ -13,7 +13,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from .catalogue import CATEGORY_ORDER, KINDS, SKIPPED_FILES, SKIPPED_FOLDERS
+from .catalogue import CATEGORY_ORDER, HEADER_KINDS, KINDS, SKIPPED_FILES, SKIPPED_FOLDERS
 from .model import DatasetRef, Kind
 
 MAX_FILES = 20000
@@ -23,6 +23,10 @@ _ORDERED_KINDS = sorted(KINDS, key=lambda kind: kind.priority)
 _COMPILED = [
     (kind, re.compile(kind.pattern), re.compile(kind.exclude) if kind.exclude else None)
     for kind in _ORDERED_KINDS
+]
+_HEADER_KINDS = [
+    (re.compile(pattern), next(kind for kind in KINDS if kind.name == name))
+    for pattern, name in HEADER_KINDS
 ]
 _SKIP_DIR = re.compile(SKIPPED_FOLDERS)
 _SKIP_FILE = re.compile(SKIPPED_FILES)
@@ -71,6 +75,36 @@ def match_file(name: str, folder: str) -> tuple[Kind, dict[str, str]] | None:
             groups.update({k: v for k, v in folder_match.groupdict().items() if v is not None})
         return kind, groups
     return None
+
+
+def sniff_header(path: str, kind: Kind) -> Kind:
+    """The kind of a generic ``.dat`` table whose first header line names its writer.
+
+    Writers with a free file name (``orbital_magnetization(fname='om_modern')``) start their
+    files with a fixed line (:data:`PAOFLOW.results.catalogue.HEADER_KINDS`).
+
+    Parameters
+    ----------
+    path : str
+        The file.
+    kind : Kind
+        Its kind by name; only the generic ``table`` is looked into.
+
+    Returns
+    -------
+    Kind
+    """
+    if kind.name != 'table' or not path.endswith('.dat'):
+        return kind
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            first = handle.readline(512)
+    except OSError:
+        return kind
+    for pattern, sniffed in _HEADER_KINDS:
+        if pattern.match(first):
+            return sniffed
+    return kind
 
 
 def _walk(root: str):
@@ -202,6 +236,7 @@ def discover(root: str) -> list[DatasetRef]:
             continue
         kind, groups = found
         path = os.path.join(folder, name)
+        kind = sniff_header(path, kind)
         try:
             stat = os.stat(path)
         except OSError:
