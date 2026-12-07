@@ -1078,7 +1078,9 @@ def read_QE_wfc(data_controller, ik, ispin, orthonormalize=True):
             raise Exception('no wfc file found')
 
     if qe_spin is not None and int(ispin) != qe_spin:
-        raise ValueError('%s: QE spin %d in the header, expected %d' % (wfcfile, int(ispin), qe_spin))
+        raise ValueError(
+            '%s: QE spin %d in the header, expected %d' % (wfcfile, int(ispin), qe_spin)
+        )
     wfc = np.asarray(wfc)
     unfolded = False
     if gamma_only:

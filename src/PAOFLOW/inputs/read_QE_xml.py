@@ -312,7 +312,10 @@ def parse_qe_data_file_schema(data_controller, fname):
         ('nkpnts', nkpnts),
         ('nelec', nelec),
         ('Efermi', Efermi),
-        ('two_fermi_energies', None if two_ef is None else [float(v) for v in two_ef]),  # eV, fixed spin moment
+        (
+            'two_fermi_energies',
+            None if two_ef is None else [float(v) for v in two_ef],
+        ),  # eV, fixed spin moment
         ('omega', omega),
         ('dftSO', dftSO),
         ('dftMAG', dftMag),

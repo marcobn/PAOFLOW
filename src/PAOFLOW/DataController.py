@@ -510,7 +510,9 @@ class DataController:
                 # real-harmonic labels shell by shell, in the QE order, for every layout (until 6 Dec 2026
                 # 'spds' and 'generic' atoms got none, so orbital_operator(adhoc_SO=True) built Lj = 0 for
                 # them and the labels of the other atoms shifted to the wrong atoms)
-                orb_atom.append([label for l in shells_i for label in _REAL_HARMONIC_LABELS[int(l)]])
+                orb_atom.append(
+                    [label for l in shells_i for label in _REAL_HARMONIC_LABELS[int(l)]]
+                )
             arry['orb_pseudo'] = orb
             arry['naw'] = np.array(naw)
             arry['orb_atom'] = [(a, o) for a, o in zip(arry['atoms'], orb_atom)]

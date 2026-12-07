@@ -47,18 +47,27 @@ def _species(label: str, shells: list[tuple[int, float]]) -> PAOSpeciesData:
             PAOChannelData(label=f'{l}', l=l, R_radial=radial, wfc=MESH * radial, occupation=0.0)
         )
     return PAOSpeciesData(
-        label=label, pseudo_file='', upf=None, r=MESH, rab=np.full_like(MESH, MESH[1]), channels=channels
+        label=label,
+        pseudo_file='',
+        upf=None,
+        r=MESH,
+        rab=np.full_like(MESH, MESH[1]),
+        channels=channels,
     )
 
 
 def _cross(d, g):
     """(d x g)_gamma for a vector d (3,) and a stack g (3, ...)."""
-    return np.array([d[(c + 1) % 3] * g[(c + 2) % 3] - d[(c + 2) % 3] * g[(c + 1) % 3] for c in range(3)])
+    return np.array(
+        [d[(c + 1) % 3] * g[(c + 2) % 3] - d[(c + 2) % 3] * g[(c + 1) % 3] for c in range(3)]
+    )
 
 
 def _pair(bra, ket, displacement):
     displacement = np.asarray(displacement, dtype=float)
-    return PAOPair(bra, ket, (0, 0, 0), np.zeros(3), displacement, float(np.linalg.norm(displacement)))
+    return PAOPair(
+        bra, ket, (0, 0, 0), np.zeros(3), displacement, float(np.linalg.norm(displacement))
+    )
 
 
 def test_on_site_matrices_obey_the_angular_momentum_algebra():
@@ -69,7 +78,9 @@ def test_on_site_matrices_obey_the_angular_momentum_algebra():
             assert np.abs(op.real).max() == 0.0
         np.testing.assert_allclose(lx @ ly - ly @ lx, 1j * lz, atol=1e-10)
         np.testing.assert_allclose(ly @ lz - lz @ ly, 1j * lx, atol=1e-10)
-        np.testing.assert_allclose(lx @ lx + ly @ ly + lz @ lz, l * (l + 1) * np.eye(2 * l + 1), atol=1e-10)
+        np.testing.assert_allclose(
+            lx @ lx + ly @ ly + lz @ lz, l * (l + 1) * np.eye(2 * l + 1), atol=1e-10
+        )
         np.testing.assert_allclose(np.linalg.eigvalsh(lz), np.arange(-l, l + 1), atol=1e-10)
 
 
@@ -89,7 +100,9 @@ def _paoflow_harmonics_l(l: int) -> np.ndarray:
         plus, minus = dirs + step * tangent, dirs - step * tangent
         plus /= np.linalg.norm(plus, axis=1)[:, None]
         minus /= np.linalg.norm(minus, axis=1)[:, None]
-        derivative = (calc_ylmg(plus, np.ones(len(dirs))) - calc_ylmg(minus, np.ones(len(dirs))))[:, block] / (2 * step)
+        derivative = (calc_ylmg(plus, np.ones(len(dirs))) - calc_ylmg(minus, np.ones(len(dirs))))[
+            :, block
+        ] / (2 * step)
         out[axis] = -1j * (values * _SPHERE_WEIGHTS[:, None]).T @ derivative
     return out
 
@@ -100,7 +113,9 @@ def test_on_site_operator_with_the_orbital_signs_is_the_l_of_paoflows_harmonics(
     (For l = 1, 2 the ad-hoc spin-orbit matrices of do_spin_orbit lack the odd-|m| sign, an
     equivalent convention for L.S; their l = 3 block is a third convention, FINDINGS 6 Dec 2026.)
     """
-    catalog = _catalog([_species('A', [(0, 0.5), (1, 0.4), (2, 0.6), (3, 0.7), (1, 0.2)])], np.zeros((1, 3)))
+    catalog = _catalog(
+        [_species('A', [(0, 0.5), (1, 0.4), (2, 0.6), (3, 0.7), (1, 0.2)])], np.zeros((1, 3))
+    )
     signs = pao_orbital_signs(catalog)
     tables_l = on_site_angular_momentum(catalog) * signs[None, :, None] * signs[None, None, :]
     expected = np.zeros_like(tables_l)
@@ -114,17 +129,26 @@ def test_on_site_operator_with_the_orbital_signs_is_the_l_of_paoflows_harmonics(
     for l, block in ((1, slice(1, 4)), (2, slice(4, 9))):
         odd = signs[block] * (-1.0) ** l
         np.testing.assert_allclose(
-            np.array(_angular_momentum_matrices(l)), tables_l[:, block, block] * odd[:, None] * odd[None, :], atol=1e-10
+            np.array(_angular_momentum_matrices(l)),
+            tables_l[:, block, block] * odd[:, None] * odd[None, :],
+            atol=1e-10,
         )
 
 
 def test_gradient_table_is_the_displacement_derivative_of_the_overlap():
     catalog = _catalog(
-        [_species('A', [(0, 0.5), (1, 0.4), (2, 0.6)]), _species('B', [(0, 0.3), (1, 0.45), (2, 0.5)])],
+        [
+            _species('A', [(0, 0.5), (1, 0.4), (2, 0.6)]),
+            _species('B', [(0, 0.3), (1, 0.45), (2, 0.5)]),
+        ],
         np.zeros((2, 3)),
     )
     step = 1.0e-4
-    for bra, ket, d in [(0, 1, [1.3, -0.7, 2.1]), (0, 0, [0.0, 0.0, 0.0]), (1, 0, [-0.4, 1.9, 0.8])]:
+    for bra, ket, d in [
+        (0, 1, [1.3, -0.7, 2.1]),
+        (0, 0, [0.0, 0.0, 0.0]),
+        (1, 0, [-0.4, 1.9, 0.8]),
+    ]:
         d = np.asarray(d, dtype=float)
         pairs = [_pair(bra, ket, d)]
         for alpha in range(3):
@@ -135,7 +159,9 @@ def test_gradient_table_is_the_displacement_derivative_of_the_overlap():
         gradient = tables.dipole[0]
         assert np.abs(gradient).max() > 0.05
         for alpha in range(3):
-            difference = (tables.overlap[1 + 2 * alpha] - tables.overlap[2 + 2 * alpha]) / (2 * step)
+            difference = (tables.overlap[1 + 2 * alpha] - tables.overlap[2 + 2 * alpha]) / (
+                2 * step
+            )
             np.testing.assert_allclose(gradient[alpha], difference, atol=1e-7)
 
 
@@ -164,7 +190,10 @@ def test_tables_against_a_real_space_grid():
         out = []
         for channel in species.channels:
             radial = np.interp(r, MESH, channel.R_radial)
-            harmonics = [real_spherical_harmonic(channel.l, m, unit) for m in range(-channel.l, channel.l + 1)]
+            harmonics = [
+                real_spherical_harmonic(channel.l, m, unit)
+                for m in range(-channel.l, channel.l + 1)
+            ]
             out += [radial * harmonics[i] for i in qe_order(channel.l)]
         return np.array(out)
 
@@ -173,7 +202,15 @@ def test_tables_against_a_real_space_grid():
     np.testing.assert_allclose(tables.overlap[0], phi_a @ phi_b.T * volume, atol=2e-3)
     gradients = [np.gradient(f.reshape(grid.shape[:3]), step) for f in phi_b]
     # <a|p|b(r - d)> = -i int phi_a grad phi_b(r - d) = i G_ab
-    momentum = -1j * volume * np.einsum('ap,cbp->cab', phi_a, np.array([[g.reshape(-1) for g in gb] for gb in gradients]).transpose(1, 0, 2))
+    momentum = (
+        -1j
+        * volume
+        * np.einsum(
+            'ap,cbp->cab',
+            phi_a,
+            np.array([[g.reshape(-1) for g in gb] for gb in gradients]).transpose(1, 0, 2),
+        )
+    )
     np.testing.assert_allclose(momentum, 1j * tables.dipole[0], atol=2e-2)
     l_z = np.array([[-1j * volume * np.sum(phi_a[a] * (points[:, 0] * gradients[b][1].reshape(-1)
                                                         - points[:, 1] * gradients[b][0].reshape(-1)))
@@ -189,12 +226,20 @@ def test_angular_momenta_about_the_two_centres_differ_by_the_lever_arm():
         [_species('A', [(0, 0.5), (1, 0.4), (2, 0.6)]), _species('B', [(0, 0.3), (1, 0.45)])],
         np.array([[0.0, 0.0, 0.0], [1.5, 1.2, 1.7]]),
     )
-    tables = build_momentum_tables(catalog, enumerate_pao_pairs(catalog, 6.5 * np.eye(3), pao_tol=1e-3))
+    tables = build_momentum_tables(
+        catalog, enumerate_pao_pairs(catalog, 6.5 * np.eye(3), pao_tol=1e-3)
+    )
     on_site = on_site_angular_momentum(catalog)
     largest = 0.0
     for p, pair in enumerate(tables.pairs):
-        rows = slice(tables.basis_offsets[pair.bra_site], tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site])
-        cols = slice(tables.basis_offsets[pair.ket_site], tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site])
+        rows = slice(
+            tables.basis_offsets[pair.bra_site],
+            tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site],
+        )
+        cols = slice(
+            tables.basis_offsets[pair.ket_site],
+            tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site],
+        )
         overlap = tables.overlap[p]
         lever = 1j * _cross(pair.displacement, tables.dipole[p])
         difference = on_site[:, rows, rows] @ overlap - overlap @ on_site[:, cols, cols]
@@ -210,17 +255,24 @@ def overlapping_crystal():
         [_species('A', [(0, 0.35), (1, 0.3), (2, 0.6)]), _species('B', [(0, 0.3), (1, 0.35)])],
         np.array([[0.0, 0.0, 0.0], [1.5, 1.2, 1.7]]),
     )
-    tables = build_momentum_tables(catalog, enumerate_pao_pairs(catalog, 6.5 * np.eye(3), pao_tol=1e-3), n_q=400)
+    tables = build_momentum_tables(
+        catalog, enumerate_pao_pairs(catalog, 6.5 * np.eye(3), pao_tol=1e-3), n_q=400
+    )
     return catalog, tables, on_site_angular_momentum(catalog)
 
 
 def test_compact_orbitals_give_the_on_site_angular_momentum():
-    catalog = _catalog([_species('C', [(0, 2.0), (1, 1.5), (2, 1.8)])] * 2, np.array([[0.0, 0.0, 0.0], [3.0, 3.0, 3.0]]))
+    catalog = _catalog(
+        [_species('C', [(0, 2.0), (1, 1.5), (2, 1.8)])] * 2,
+        np.array([[0.0, 0.0, 0.0], [3.0, 3.0, 3.0]]),
+    )
     tables = build_momentum_tables(catalog, enumerate_pao_pairs(catalog, 12.0 * np.eye(3)))
     on_site = on_site_angular_momentum(catalog)
     k = np.array([[0.1, 0.2, -0.3], [0.0, 0.0, 0.0]])
     for centre in ('symmetric', 'bra', 'ket'):
-        local = lowdin_angular_momentum_kspace(*assemble_position_kspace(tables, k), tables.tau_orbitals, on_site, centre=centre)
+        local = lowdin_angular_momentum_kspace(
+            *assemble_position_kspace(tables, k), tables.tau_orbitals, on_site, centre=centre
+        )
         np.testing.assert_allclose(local, np.broadcast_to(on_site, local.shape), atol=1e-6)
 
 
@@ -234,7 +286,9 @@ def test_lowdin_angular_momentum_is_hermitian_and_translation_invariant(overlapp
     bra = lowdin_angular_momentum_kspace(*blocks, tables.tau_orbitals, on_site, centre='bra')
     ket = lowdin_angular_momentum_kspace(*blocks, tables.tau_orbitals, on_site, centre='ket')
     np.testing.assert_allclose(ket, np.conj(np.transpose(bra, (0, 1, 3, 2))), atol=1e-12)
-    shifted = lowdin_angular_momentum_kspace(*blocks, tables.tau_orbitals + np.array([3.1, -2.2, 0.4]), on_site, centre='bra')
+    shifted = lowdin_angular_momentum_kspace(
+        *blocks, tables.tau_orbitals + np.array([3.1, -2.2, 0.4]), on_site, centre='bra'
+    )
     np.testing.assert_allclose(shifted, bra, atol=1e-10)
 
 
@@ -247,7 +301,9 @@ def test_bra_and_ket_centres_differ_by_the_lever_arm_of_the_momentum(overlapping
     def momentum(kpts):
         overlap, overlap_gradient, gradient = assemble_position_kspace(tables, kpts)
         _, inverse_sqrt, _ = overlap_sqrt_and_derivative(overlap, overlap_gradient)
-        return np.einsum('kij,akjl,klm->akim', inverse_sqrt, 1j * np.moveaxis(gradient, 1, 0), inverse_sqrt)[:, 0]
+        return np.einsum(
+            'kij,akjl,klm->akim', inverse_sqrt, 1j * np.moveaxis(gradient, 1, 0), inverse_sqrt
+        )[:, 0]
 
     p = momentum(k)
     step = 1.0e-5
@@ -261,7 +317,10 @@ def test_bra_and_ket_centres_differ_by_the_lever_arm_of_the_momentum(overlapping
     ket = lowdin_angular_momentum_kspace(*blocks, tau, on_site, centre='ket')[0]
     expected = np.zeros_like(bra)
     for gamma in range(3):
-        for alpha, beta, sign in (((gamma + 1) % 3, (gamma + 2) % 3, 1.0), ((gamma + 2) % 3, (gamma + 1) % 3, -1.0)):
+        for alpha, beta, sign in (
+            ((gamma + 1) % 3, (gamma + 2) % 3, 1.0),
+            ((gamma + 2) % 3, (gamma + 1) % 3, -1.0),
+        ):
             commutator = p[beta] * tau[None, :, alpha] - tau[:, None, alpha] * p[beta]
             expected[gamma] += sign * (commutator - 1j * dp[alpha][beta])
     assert np.abs(expected).max() > 0.05
@@ -275,7 +334,9 @@ def test_k_space_formula_equals_the_real_space_lowdin_orbitals():
         [_species('A', [(0, 0.7), (1, 0.6)]), _species('B', [(0, 0.65), (1, 0.7)])],
         np.array([[0.0, 0.0, 0.0], [1.4, 1.0, 1.6]]),
     )
-    tables = build_momentum_tables(catalog, enumerate_pao_pairs(catalog, np.diag([20.0, 20.0, c]), pao_tol=1e-3), n_q=400)
+    tables = build_momentum_tables(
+        catalog, enumerate_pao_pairs(catalog, np.diag([20.0, 20.0, c]), pao_tol=1e-3), n_q=400
+    )
     on_site = on_site_angular_momentum(catalog)
     tau, n = tables.tau_orbitals, tables.nawf
     nk = 32
@@ -285,21 +346,37 @@ def test_k_space_formula_equals_the_real_space_lowdin_orbitals():
     _, inverse_sqrt, _ = overlap_sqrt_and_derivative(overlap_k, overlap_gradient_k)
     cells = np.arange(-nk // 2, nk // 2)
     # omega_{j0} = sum_{a,R} phi_{aR} C_aj(R), C(R) = (1/N) sum_k e^{ikR} S(k)^{-1/2}
-    coefficients = np.einsum('mk,kij->mij', np.exp(1j * np.outer(cells * c, k[:, 2])), inverse_sqrt) / nk
+    coefficients = (
+        np.einsum('mk,kij->mij', np.exp(1j * np.outer(cells * c, k[:, 2])), inverse_sqrt) / nk
+    )
     assert np.abs(coefficients[[0, -1]]).max() < 1e-7  # the edges of the Born-von Karman cell
     # two-centre (L S)(R) and P(R) of the atomic orbitals, keyed by the cell of the ket
     ls, mom = {}, {}
     for p, pair in enumerate(tables.pairs):
         assert pair.deltaR_lattice[:2] == (0, 0)
         cell = pair.deltaR_lattice[2]
-        rows = slice(tables.basis_offsets[pair.bra_site], tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site])
-        cols = slice(tables.basis_offsets[pair.ket_site], tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site])
-        ls.setdefault(cell, np.zeros((3, n, n), complex))[:, rows, cols] = on_site[:, rows, rows] @ tables.overlap[p]
+        rows = slice(
+            tables.basis_offsets[pair.bra_site],
+            tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site],
+        )
+        cols = slice(
+            tables.basis_offsets[pair.ket_site],
+            tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site],
+        )
+        ls.setdefault(cell, np.zeros((3, n, n), complex))[:, rows, cols] = (
+            on_site[:, rows, rows] @ tables.overlap[p]
+        )
         mom.setdefault(cell, np.zeros((3, n, n), complex))[:, rows, cols] = 1j * tables.dipole[p]
     overlap_r = {cell: np.zeros((n, n)) for cell in ls}
     for p, pair in enumerate(tables.pairs):
-        rows = slice(tables.basis_offsets[pair.bra_site], tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site])
-        cols = slice(tables.basis_offsets[pair.ket_site], tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site])
+        rows = slice(
+            tables.basis_offsets[pair.bra_site],
+            tables.basis_offsets[pair.bra_site] + tables.orbitals_per_site[pair.bra_site],
+        )
+        cols = slice(
+            tables.basis_offsets[pair.ket_site],
+            tables.basis_offsets[pair.ket_site] + tables.orbitals_per_site[pair.ket_site],
+        )
         overlap_r[pair.deltaR_lattice[2]][rows, cols] = tables.overlap[p]
     # <omega_{i0}| (r - tau_i) x p |omega_{jR}> = sum C^dag(Ra) [L S + (tau_a + Ra - tau_i) x P](Rb + R - Ra) C(Rb)
     targets = np.arange(-11, 12)
@@ -318,13 +395,22 @@ def test_k_space_formula_equals_the_real_space_lowdin_orbitals():
                 arm[:, 2] += ra * c  # tau_a + Ra on the rows of P
                 for gamma in range(3):
                     alpha, beta = (gamma + 1) % 3, (gamma + 2) % 3
-                    lever = arm[:, alpha, None] * mom[cell][beta] - arm[:, beta, None] * mom[cell][alpha]
-                    lever_i = tau[:, alpha, None] * (left @ mom[cell][beta] @ right) - tau[:, beta, None] * (left @ mom[cell][alpha] @ right)
+                    lever = (
+                        arm[:, alpha, None] * mom[cell][beta]
+                        - arm[:, beta, None] * mom[cell][alpha]
+                    )
+                    lever_i = tau[:, alpha, None] * (left @ mom[cell][beta] @ right) - tau[
+                        :, beta, None
+                    ] * (left @ mom[cell][alpha] @ right)
                     local_r[t, gamma] += left @ (ls[cell][gamma] + lever) @ right - lever_i
         np.testing.assert_allclose(identity, np.eye(n) * (target == 0), atol=1e-9)
     assert np.abs(local_r[[0, -1]]).max() < 1e-6 * np.abs(local_r).max()
-    from_real_space = np.einsum('kt,tgij->kgij', np.exp(1j * np.outer(k[:, 2], targets * c)), local_r)
-    bra = lowdin_angular_momentum_kspace(overlap_k, overlap_gradient_k, gradient_k, tau, on_site, centre='bra')
+    from_real_space = np.einsum(
+        'kt,tgij->kgij', np.exp(1j * np.outer(k[:, 2], targets * c)), local_r
+    )
+    bra = lowdin_angular_momentum_kspace(
+        overlap_k, overlap_gradient_k, gradient_k, tau, on_site, centre='bra'
+    )
     assert np.abs(bra - on_site[None]).max() > 0.1
     np.testing.assert_allclose(bra, from_real_space, atol=1e-6)
 

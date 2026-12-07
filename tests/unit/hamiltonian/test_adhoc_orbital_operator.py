@@ -64,7 +64,9 @@ def test_L_is_one_block_per_radial_shell():
             np.testing.assert_array_equal(L[:, a, b], expected)
     np.testing.assert_allclose(L[0] @ L[1] - L[1] @ L[0], 1j * L[2], atol=1e-14)
     squared = np.einsum('aij,ajk->ik', L, L)
-    np.testing.assert_allclose(np.diag(squared), [l * (l + 1) for l in FE_EXTENDED for _ in range(2 * l + 1)])
+    np.testing.assert_allclose(
+        np.diag(squared), [l * (l + 1) for l in FE_EXTENDED for _ in range(2 * l + 1)]
+    )
     np.testing.assert_allclose(squared, np.diag(np.diag(squared)), atol=1e-14)
 
 
@@ -81,8 +83,12 @@ def test_adhoc_orbital_operator_builds_L_for_the_extended_basis():
         raise  # noqa: PLE0704 (re-raise the exception orbital_operator is handling)
 
     arrays = _labels(['Fe'], {'Fe': FE_EXTENDED})
-    controller = _Controller(arrays, {'dftSO': True, 'adhoc_SO': True, 'nawf': 38, 'abort_on_exception': True})
-    fake = SimpleNamespace(data_controller=controller, _engine=None, report_exception=report, comm=None)
+    controller = _Controller(
+        arrays, {'dftSO': True, 'adhoc_SO': True, 'nawf': 38, 'abort_on_exception': True}
+    )
+    fake = SimpleNamespace(
+        data_controller=controller, _engine=None, report_exception=report, comm=None
+    )
     PAOFLOW.orbital_operator(fake, adhoc_SO=True)
     lj = arrays['Lj']
     up = np.array([build_L_from_orb(arrays['orb_atom'], pol)[0] for pol in range(3)])

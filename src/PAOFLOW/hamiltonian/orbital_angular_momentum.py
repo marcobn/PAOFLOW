@@ -350,7 +350,12 @@ def angular_momentum_on_grid(
                 getattr(upf, 'ptype', 'NC') == 'NC' and not getattr(upf, 'has_augmentation', False)
                 for upf in species.values()
             )
-        except (OSError, KeyError, ValueError, TypeError):  # no pseudopotential files (synthetic data)
+        except (
+            OSError,
+            KeyError,
+            ValueError,
+            TypeError,
+        ):  # no pseudopotential files (synthetic data)
             arrays['_AM_norm_conserving'] = True
     if not arrays['_AM_norm_conserving']:
         raise NotImplementedError(
@@ -379,4 +384,6 @@ def atomic_angular_momentum_operator(data_controller) -> NDArray[np.complex128]:
     arrays, attributes = data_controller.data_dicts()
     pao_catalog = arrays.get('_NL_pao_catalog') or load_pao_orbitals(data_controller)
     arrays['_NL_pao_catalog'] = pao_catalog
-    return to_paoflow_orbital_basis(on_site_angular_momentum(pao_catalog)[None], pao_catalog, attributes)[0]
+    return to_paoflow_orbital_basis(
+        on_site_angular_momentum(pao_catalog)[None], pao_catalog, attributes
+    )[0]

@@ -14,7 +14,9 @@ import pytest
 from PAOFLOW.inputs.read_QE_xml import parse_qe_data_file_schema
 from PAOFLOW.utils.constants import AU
 
-SILICON = os.path.join(os.path.dirname(__file__), '..', '..', 'data', 'silicon', 'silicon.save', 'data-file-schema.xml')
+SILICON = os.path.join(
+    os.path.dirname(__file__), '..', '..', 'data', 'silicon', 'silicon.save', 'data-file-schema.xml'
+)
 
 
 def _controller():

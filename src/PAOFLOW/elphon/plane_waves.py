@@ -94,7 +94,9 @@ def read_plane_wave_block(
             if len(head) != 11 or head[0] != ik + 1:
                 raise ValueError('%s: unexpected header %s' % (dat, head))
             if nspin == 2 and head[7] != ispin + 1:
-                raise ValueError('%s: QE spin %d in the header, expected %d' % (dat, head[7], ispin + 1))
+                raise ValueError(
+                    '%s: QE spin %d in the header, expected %d' % (dat, head[7], ispin + 1)
+                )
             xk = np.frombuffer(head[1:7].tobytes(), np.float64).copy()
             gamma_only = head[8] != 0
             _ngw, igwx, npol, nbnd = (int(x) for x in fh.read_ints(np.int32))
