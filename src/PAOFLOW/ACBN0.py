@@ -177,6 +177,141 @@ from . import acbn0_native as _acbn0_native
 BOHR_RADIUS_ANGS = 0.529177210903
 ANGS_TO_BOHR = 1.0 / BOHR_RADIUS_ANGS
 HARTREE_TO_EV = 27.211396132
+RYDBERG_TO_EV = 0.5 * HARTREE_TO_EV
+
+#: U/J mappings of the on-site Hartree-Fock energy (the ``mapping`` option of :class:`ACBN0`).
+ACBN0_MAPPINGS = ('published', 'self_free')
+#: Screening models of the monopole F0 (the ``screening`` option of :class:`ACBN0`).
+ACBN0_SCREENINGS = (None, 'lindhard', 'thomas_fermi', 'rpa')
+
+# generic directions for the angular average in shell_radial_density
+_RADIAL_DIRECTIONS = np.array(
+    [[0.3, 0.5, 0.81], [0.9, -0.2, 0.38], [-0.5, 0.7, 0.5], [0.1, -0.95, 0.3]]
+)
+
+
+def shell_radial_density(gauss, r: np.ndarray) -> np.ndarray:
+    """Radial density :math:`\\rho(r) = r^2 R(r)^2` of one shell from its contracted Gaussians.
+
+    Parameters
+    ----------
+    gauss : sequence of :class:`PAOFLOW.utils.pyints.CGBF`
+        The ``2l+1`` functions of the shell (one radial function times the real harmonics),
+        with a common origin.
+    r : ndarray
+        Radial grid (bohr), starting at 0.
+
+    Returns
+    -------
+    ndarray
+        :math:`\\rho(r)`, normalized as the fit is (:math:`\\int \\rho\\, dr \\simeq 1`). By
+        Unsöld's theorem :math:`\\sum_m Y_m^2 = (2l+1)/4\\pi` in every direction, so
+        :math:`R^2 = 4\\pi/(2l+1) \\sum_a \\phi_a^2`; the sum is averaged over a few directions.
+    """
+    gauss = list(gauss)
+    total = np.zeros_like(r, dtype=float)
+    dirs = _RADIAL_DIRECTIONS / np.linalg.norm(_RADIAL_DIRECTIONS, axis=1)[:, None]
+    for u in dirs:
+        x, y, z = (r * c for c in u)
+        for g in gauss:
+            phi = np.zeros_like(r, dtype=float)
+            for norm, coef, zeta, (lx, ly, lz) in zip(g.pnorms, g.pcoefs, g.pexps, g.powers):
+                phi += norm * coef * x**lx * y**ly * z**lz * np.exp(-zeta * r**2)
+            total += phi**2
+    return 4.0 * np.pi / len(gauss) * r**2 * total / len(dirs)
+
+
+def monopole_coulomb(r: np.ndarray, rho: np.ndarray) -> float:
+    """Bare Slater :math:`F^0 = \\iint \\rho(r_1)\\rho(r_2)/r_>` (Hartree) of a radial density."""
+    from scipy.integrate import cumulative_trapezoid, trapezoid
+
+    inner = cumulative_trapezoid(rho, r, initial=0.0)
+    safe = np.where(r > 0, r, 1.0)
+    return float(2.0 * trapezoid(np.where(r > 0, rho * inner / safe, 0.0), r))
+
+
+def lindhard_static(x: np.ndarray) -> np.ndarray:
+    """Static Lindhard function :math:`F(x)`, :math:`x = q/2k_F`: :math:`F(0) = 1`, :math:`F(1) = 1/2`.
+
+    :math:`F(x) = 1/2 + (1 - x^2)/(4x) \\ln|(1+x)/(1-x)|`, so that the static RPA dielectric
+    function of the electron gas is :math:`\\epsilon(q) = 1 + \\lambda^2 F(q/2k_F)/q^2`.
+
+    Above x = 100 the series :math:`1/3x^2 + 1/15x^4 + 1/35x^6` is used (relative error below
+    1e-13): the closed form loses ``0.5 + term`` to cancellation there, returns 1/2 once
+    :math:`(1+x)/(1-x)` rounds to -1, and NaN once :math:`x^2` overflows (``inf * 0``), which
+    happens for the vanishing :math:`k_F` of an insulator. :math:`F(\\infty) = 0`.
+    """
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    out = np.ones_like(x)
+    mid = (x > 1e-6) & (x <= 100.0)
+    xs = x[mid]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        term = (1.0 - xs**2) / (4.0 * xs) * np.log(np.abs((1.0 + xs) / (1.0 - xs)))
+    out[mid] = 0.5 + np.where(np.abs(1.0 - xs) < 1e-12, 0.0, term)
+    large = x > 100.0
+    y = (1.0 / x[large]) ** 2
+    out[large] = y / 3.0 + y**2 / 15.0 + y**3 / 35.0
+    return out
+
+
+def screened_monopole_shift(
+    r: np.ndarray,
+    rho: np.ndarray,
+    lam: float,
+    kind: str = 'lindhard',
+    q_max: float = 40.0,
+    nq: int = 2001,
+) -> float:
+    """:math:`F^0 - F^0_{\\rm scr}` (Hartree) of a radial density for a metallic dielectric function.
+
+    Parameters
+    ----------
+    r, rho : ndarray
+        Radial grid (bohr) and density :math:`\\rho(r) = r^2 R^2` (:func:`shell_radial_density`).
+    lam : float
+        Thomas-Fermi wave vector :math:`\\lambda` (bohr⁻¹); 0 gives 0.
+    kind : {'lindhard', 'thomas_fermi'}
+        :math:`\\epsilon(q) = 1 + \\lambda^2 F(q/2k_F)/q^2` with :math:`k_F = \\pi\\lambda^2/4` (the
+        free-electron gas with the same density of states), or :math:`1 + \\lambda^2/q^2` (the
+        Yukawa kernel :math:`e^{-\\lambda r}/r`).
+
+    Returns
+    -------
+    float
+        :math:`(2/\\pi)\\int_0^\\infty \\tilde\\rho(q)^2 [1 - 1/\\epsilon(q)]\\, dq`, with the form factor
+        :math:`\\tilde\\rho(q) = \\int \\rho(r) j_0(qr)\\, dr`. The integrand falls off as
+        :math:`\\lambda^2\\tilde\\rho^2/q^2`, so a finite ``q_max`` suffices.
+    """
+    from scipy.integrate import trapezoid
+
+    if lam <= 0.0:
+        return 0.0
+    q = np.linspace(0.0, q_max, nq)
+    ff = np.empty_like(q)
+    for start in range(0, nq, 256):
+        qs = q[start : start + 256]
+        ff[start : start + 256] = trapezoid(
+            rho[None, :] * np.sinc(np.outer(qs, r) / np.pi), r, axis=1
+        )
+    if kind == 'thomas_fermi':
+        screen = lam**2 / (q**2 + lam**2)
+    elif kind == 'lindhard':
+        k_f = np.pi * lam**2 / 4.0
+        chi = lam**2 * lindhard_static(q / (2.0 * k_f))
+        screen = chi / (q**2 + chi)
+    else:
+        raise ValueError(f'unknown screening kernel {kind!r}')
+    return float(2.0 / np.pi * trapezoid(ff**2 * screen, q))
+
+
+def thomas_fermi_lambda(dos_per_ev: float, volume_bohr3: float) -> float:
+    """Thomas-Fermi wave vector :math:`\\lambda = \\sqrt{4\\pi N(E_F)/\\Omega}` (bohr⁻¹).
+
+    ``dos_per_ev`` is the density of states at the Fermi level per cell (both spins, states/eV)
+    and ``volume_bohr3`` the cell volume; Hartree atomic units, :math:`e^2 = 1`.
+    """
+    n_ha = max(float(dos_per_ev), 0.0) * HARTREE_TO_EV
+    return float(np.sqrt(4.0 * np.pi * n_ha / volume_bohr3))
 
 
 class _HartreeKernel:
@@ -301,7 +436,13 @@ class ACBN0_Hartree(_HartreeKernel):
     no-exclusion form reproduces the published ACBN0 / Lee – Son
     benchmark U values (e.g. ZnO Zn-3d ≈ 15.47 eV, O-2p ≈ 7.33 eV with
     ortho-atomic projection), whereas the strict Eq. (11) form with the
-    ``(m,n) = (k,l)`` term removed does not.
+    ``(m,n) = (k,l)`` term removed does not.  The same-spin, same-orbital
+    terms are returned separately (``'X'``, :meth:`_shell_extras`), so the
+    driver can apply either mapping (``ACBN0(mapping=...)``).
+
+    With ``'delta_F0'`` in the input the monopole is screened before the
+    contractions, ``(ab|cd) -> (ab|cd) - delta_F0 * delta_ab * delta_cd``
+    (mACBN0, ``ACBN0(screening=...)``).
 
     Parallelization
     ---------------
@@ -339,13 +480,18 @@ class ACBN0_Hartree(_HartreeKernel):
     - ``'basis_2e'`` — list of integer indices into ``basis`` selecting
       the Hubbard-active subshell over which the four-index sum is
       taken (e.g. the 5 d-orbitals of a transition-metal site).
+    - optional ``'DR_up_bare'``, ``'DR_dn_bare'`` — the bare (not renormalized)
+      density matrices; the output then also holds their numerators
+      ``'U_bare_P'``, ``'J_bare_P'``, ``'X_bare_P'``, ``'mono_bare_P'`` (a diagnostic of
+      ``screening='rpa'``).
 
     Output
     ------
     ``<outputdir>/tmp_uj.pkl`` (rank 0 only): a dictionary
     ``{'U': float, 'J': float}`` holding the unnormalized numerator
-    sums as real Python floats.  The driver divides these by the
-    denominator (:meth:`ACBN0.Nmm`) to obtain the final U and J in eV.
+    sums as real Python floats, plus the entries of :meth:`_shell_extras`.
+    The driver divides these by the denominator (:meth:`ACBN0.Nmm`) to
+    obtain the final U and J in eV.
 
     The real-valued type is load-bearing: QE's ``card_hubbard`` parser
     rejects complex-formatted Hubbard values, so the ERI tensor is
@@ -445,11 +591,22 @@ class ACBN0_Hartree(_HartreeKernel):
                         else:
                             ERI[a, b, c, d] = eri_dict[(c1, d1, a1, b1)]
 
+        # Metallic screening of the monopole (mACBN0): (ab|cd) -> (ab|cd) - dF0 delta_ab delta_cd,
+        # i.e. F0 -> F0_scr with F2, F4, ... unchanged (ACBN0._monopole_shift).
+        ERI_bare = ERI
+        delta_F0 = float(self.data.get('delta_F0', 0.0))
+        if delta_F0:
+            ERI = ERI_bare.copy()
+            i = np.arange(n_2e)
+            ERI[i[:, None], i[:, None], i[None, :], i[None, :]] -= delta_F0
+
         if 'D_spin' in self.data:
             # Spinor (noncollinear / fully relativistic) density matrix, see
             # ACBN0._run_acbn0_noncollinear: D[s, t, a, b] in real harmonics
             # times spin, with the convention of ACBN0.Dk (D = rho^T).
-            payload = self._noncollinear_numerators(ERI, np.asarray(self.data['D_spin']))
+            D_spin = np.asarray(self.data['D_spin'])
+            payload = self._noncollinear_numerators(ERI, D_spin)
+            payload.update(self._shell_extras(ERI_bare, ERI, [D_spin[0, 0], D_spin[1, 1]]))
             if self.rank == 0:
                 with open(join(outputdir, 'tmp_uj.pkl'), 'wb') as f:
                     pickle.dump(payload, f)
@@ -481,9 +638,68 @@ class ACBN0_Hartree(_HartreeKernel):
         # interpolates them into ``scf.in`` with ``'{}'.format(v)`` and a
         # complex value of the form ``(10.55+0j)`` makes QE's
         # ``card_hubbard`` parser bail out.
+        payload = {'U': tmp_U, 'J': tmp_J}
+        payload.update(self._shell_extras(ERI_bare, ERI, [D_up, D_dn]))
+        if 'DR_up_bare' in self.data:
+            # Diagnostic (screening='rpa'): the same numerators with the bare (not renormalized)
+            # density matrix, from the same integrals.
+            B_up = np.asarray(self.data['DR_up_bare'][np.ix_(idx, idx)]).real
+            B_dn = np.asarray(self.data['DR_dn_bare'][np.ix_(idx, idx)]).real
+            B_tot = B_up + B_dn
+            extras = self._shell_extras(ERI_bare, ERI, [B_up, B_dn])
+            payload.update(
+                {
+                    'U_bare_P': float(np.einsum('abcd,ab,cd->', ERI, B_tot, B_tot, optimize=True)),
+                    'J_bare_P': float(
+                        np.einsum('abcd,ab,cd->', ERI_J, B_up, B_up, optimize=True)
+                        + np.einsum('abcd,ab,cd->', ERI_J, B_dn, B_dn, optimize=True)
+                    ),
+                    'X_bare_P': extras['X'],
+                    'mono_bare_P': extras['mono'],
+                }
+            )
         if self.rank == 0:
             with open(join(outputdir, 'tmp_uj.pkl'), 'wb') as f:
-                pickle.dump({'U': tmp_U, 'J': tmp_J}, f)
+                pickle.dump(payload, f)
+
+    @staticmethod
+    def _shell_extras(ERI_bare: np.ndarray, ERI: np.ndarray, d_same: list) -> dict[str, float]:
+        """Self-pair term, monopole pair count and bare Slater parameters of the shell.
+
+        Parameters
+        ----------
+        ERI_bare, ERI : ndarray, shape (n, n, n, n)
+            Bare and (possibly monopole-screened) integrals ``(ab|cd)`` of the shell, real harmonics.
+        d_same : list of ndarray
+            The same-spin blocks ``D^{ss}`` (up, down) of the renormalized density matrix.
+
+        Returns
+        -------
+        dict
+            ``'X'``: the same-spin, same-orbital terms that both numerators contain,
+            :math:`\\sum_{s,m} (mm|mm) |D^{ss}_{mm}|^2` (with ``ERI``); the self-free mapping
+            removes them. ``'mono'``: :math:`(\\mathrm{Tr}\\, n)^2 - \\sum_{s,m} |D^{ss}_{mm}|^2`,
+            the factor of :math:`F^0` in the self-free U numerator. ``'F0'``: the bare monopole,
+            the average of ``(aa|bb)``. ``'J_S_bare'``: the bare Slater J,
+            :math:`F^0 - \\langle (aa|bb) - (ab|ba) \\rangle_{a \\ne b}` ((F2+F4)/14 for d).
+            ``'kappa'``: :math:`\\langle (ab|ba) \\rangle_{a \\ne b} / J_S` (5/7 for d, 3/5 for p),
+            which converts the self-free J to the Slater J.
+        """
+        n = ERI.shape[0]
+        diag2 = [np.abs(np.diag(np.asarray(d))) ** 2 for d in d_same]
+        self_eri = np.einsum('aaaa->a', ERI)
+        X = float(sum(np.sum(self_eri * w) for w in diag2))
+        trace = float(sum(np.real(np.trace(np.asarray(d))) for d in d_same))
+        mono = trace**2 - float(sum(np.sum(w) for w in diag2))
+        u_mm = np.einsum('aabb->ab', ERI_bare)
+        k_mm = np.einsum('abba->ab', ERI_bare)
+        F0 = float(u_mm.mean())
+        J_S = kappa = 0.0
+        if n > 1:
+            off = ~np.eye(n, dtype=bool)
+            J_S = float(F0 - (u_mm[off] - k_mm[off]).mean())
+            kappa = float(k_mm[off].mean() / J_S) if abs(J_S) > 1e-14 else 0.0
+        return {'X': X, 'mono': mono, 'F0': F0, 'J_S_bare': J_S, 'kappa': kappa}
 
     @staticmethod
     def _noncollinear_numerators(ERI: np.ndarray, D: np.ndarray) -> dict[str, float]:
@@ -779,6 +995,12 @@ class ACBN0:
         configuration='standard',
         gaussian_threshold=0.01,
         hubbard_J=False,
+        mapping='published',
+        screening=None,
+        screening_smearing=None,
+        rpa_qstep=2,
+        rpa_qmax=6.0,
+        rpa_intraband='lindhard',
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
@@ -796,6 +1018,52 @@ class ACBN0:
             and ``J`` on separate ``U``/``J`` lines of the HUBBARD card (the
             Liechtenstein form, ``lda_plus_u_kind = 1``), and the
             self-consistent loop converges both.
+        mapping : {'published', 'self_free'}, optional
+            How the on-site Hartree-Fock energy of the renormalized density
+            matrix is split into U and J.
+
+            - ``'published'`` (default): Agapito et al., PRX 5, 011006 (2015),
+              Eqs. 12-13. The numerators keep the same-spin, same-orbital
+              terms, which the denominators exclude.
+            - ``'self_free'``: those terms are removed from both numerators,
+              so numerators and denominators count the same pairs (they
+              cancel in the energy). J then contains no F0. With
+              ``hubbard_J`` QE receives the Slater parameters
+              ``U_S = F0_eff`` (the monopole part of U) and
+              ``J_S = J / kappa`` (``kappa`` = 5/7 for d, 3/5 for p).
+        screening : {None, 'lindhard', 'thomas_fermi', 'rpa'}, optional
+            Screening of the monopole F0 (mACBN0, with
+            ``mapping='self_free'``). F0 is replaced by
+            ``(2/pi) ∫ rho~(q)^2 / eps(q) dq``, with ``rho~`` the form factor of
+            the shell density. ``eps`` is Lindhard or Thomas-Fermi, with
+            ``lambda^2 = 4 pi N_r(E_F) / Omega``. ``N_r`` is the density of states
+            at E_F weighted by the states' weight outside the Hubbard
+            manifolds, so the Hubbard shells do not screen themselves.
+            ``lambda = 0`` in a gapped system. F2, F4, ... are not screened.
+            ``'rpa'``: the static constrained RPA dielectric function of the
+            PAO bands, interband transitions included, without local fields
+            (:mod:`PAOFLOW.acbn0_rpa`); needs ``use_local_basis`` with the
+            radial tables of ``basispath`` and the full, unshifted nscf grid,
+            and also reports U, J with the bare density matrix
+            (``U_bare_P``, ``J_bare_P``, ``U_eff_bare_P``).
+            Default ``None``: bare Coulomb.
+        rpa_qstep : int, optional
+            The q mesh of ``'rpa'`` is the nscf grid divided by ``rpa_qstep``
+            in each direction (default 2).
+        rpa_qmax : float, optional
+            Cutoff (bohr⁻¹) of the ``|q + G|`` sum of ``'rpa'`` (default 6).
+        rpa_intraband : {'lindhard', 'rpa'}, optional
+            ``'lindhard'`` (default): the intraband (n = m) response of ``'rpa'``
+            is the Lindhard function of the constrained Fermi-level density of
+            states, the interband one comes from the PAO bands. ``'rpa'``: both
+            from the PAO bands (their one-centre densities underestimate the
+            intraband response of itinerant electrons).
+        screening_smearing : float, optional
+            Width (eV) of the Gaussian that samples the density of states at
+            E_F for ``screening``. Default: ``degauss`` of the template, else
+            0.1 eV. The nscf grid of a typical ACBN0 run is coarse: below about
+            0.2 eV the sampling noise dominates. On FR Fe at 12³, 0.27 eV gives
+            lambda 0.72 bohr⁻¹ against 0.69-0.71 on an interpolated 36³ grid.
         use_local_basis : bool, optional
             When ``True`` the Hubbard occupations are obtained from
             PAOFLOW's internal projection onto the local atomic basis
@@ -923,6 +1191,35 @@ class ACBN0:
         self.uVals = {}
         self.jVals = {}
         self.hubbard_J = bool(hubbard_J)
+        if mapping not in ACBN0_MAPPINGS:
+            raise ValueError(f'mapping must be one of {ACBN0_MAPPINGS}, got {mapping!r}')
+        if screening not in ACBN0_SCREENINGS:
+            raise ValueError(f'screening must be one of {ACBN0_SCREENINGS}, got {screening!r}')
+        self.mapping = mapping
+        self.screening = screening
+        self.screening_smearing = None if screening_smearing is None else float(screening_smearing)
+        if rpa_intraband not in ('lindhard', 'rpa'):
+            raise ValueError(f"rpa_intraband must be 'lindhard' or 'rpa', got {rpa_intraband!r}")
+        if int(rpa_qstep) < 1 or float(rpa_qmax) <= 0.0:
+            raise ValueError('rpa_qstep must be >= 1 and rpa_qmax > 0')
+        self.rpa_qstep = int(rpa_qstep)
+        self.rpa_qmax = float(rpa_qmax)
+        self.rpa_intraband = rpa_intraband
+        if screening == 'rpa':
+            if not self.use_local_basis or not self.basispath:
+                raise ValueError(
+                    "screening='rpa' needs use_local_basis=True and basispath (the radial tables "
+                    'of every PAO orbital)'
+                )
+            with open('compute_rpa.py', 'w') as f:
+                f.write('from PAOFLOW.acbn0_rpa import run_worker\n')
+                f.write(
+                    f"run_worker('{join(outputdir, 'rpa_in.pkl')}', '{join(outputdir, 'rpa_out.pkl')}')\n"
+                )
+        # Screening wave vector, densities of states (and RPA diagnostics) of the last run_acbn0 call.
+        self.screening_info = {}
+        # Monopole shifts (Hartree) of screening='rpa', per Hubbard orbital, of the last run_acbn0 call.
+        self._rpa_delta = {}
         # Per-orbital U, J (eV) and diagnostics of the last run_acbn0 call.
         self.last_UJ = {}
         self.vVals = {}
@@ -946,6 +1243,8 @@ class ACBN0:
                 'ACBN0 with a noncollinear template needs use_local_basis=True (the projwfc.x '
                 'route reads one channel per spin).'
             )
+        if self.noncolin and self.screening == 'rpa':
+            raise NotImplementedError("screening='rpa' is implemented for collinear templates only")
 
         # Decide whether PAOFLOW must expand the IBZ wedge to the full BZ.
         # If the nscf was run with nosym=.true. and noinv=.true., QE already
@@ -1152,7 +1451,7 @@ class ACBN0:
                     converged = False
             if self.hubbard_J:
                 # Liechtenstein form: run_acbn0 returned U; J converges too.
-                new_J = {k: self.last_UJ[k]['J'] for k in new_U}
+                new_J = {k: self.last_UJ[k]['J_card'] for k in new_U}
                 for k, v in new_J.items():
                     print(f'  J {k} : {v}')
                     if np.abs(self.jVals.get(k, 0.0) - v) > convergence_threshold:
@@ -1656,12 +1955,14 @@ class ACBN0:
         BOHR_RADIUS_ANGS = 0.529177e0
 
         lattice, coords = self.read_cell_atoms('scf.out')
+        volume_bohr3 = abs(float(np.linalg.det(lattice)))
+        lattice_bohr, coords_bohr = lattice.copy(), coords.copy()
         lattice *= BOHR_RADIUS_ANGS
         coords *= BOHR_RADIUS_ANGS
         nspin = self.nspin
 
         if self.noncolin:
-            return self._run_acbn0_noncollinear(coords)
+            return self._run_acbn0_noncollinear(coords, volume_bohr3)
 
         kpnts, kwght, Sks, Hks_up, Hks_dw = self.read_ham_data(nspin)
 
@@ -1698,6 +1999,30 @@ class ACBN0:
         eigvec_up = self._eigh_all_k(Hks_up, Sks)
         eigvec_dn = self._eigh_all_k(Hks_dw, Sks) if nspin == 2 else None
 
+        spin_sets = [eigvec_up] if nspin == 1 else [eigvec_up, eigvec_dn]
+        if self.screening is not None:
+            hub_idx = np.unique(np.concatenate([manifolds[o][0] for o in self.uVals]))
+            self._screening_length(
+                spin_sets, Sks, kwght, hub_idx, 2.0 if nspin == 1 else 1.0, volume_bohr3
+            )
+        if self.screening == 'rpa':
+            self._rpa_screening(
+                spin_sets,
+                Sks,
+                kpnts,
+                hub_idx,
+                {o: [gauss_basis[i] for i in manifolds[o][1]] for o in self.uVals},
+                lattice_bohr,
+                coords_bohr,
+                volume_bohr3,
+            )
+            # bare density matrices of the U-with-bare-P diagnostic (the same for every shell)
+            bare_up = self.DR(self._bare_density(eigvec_up), kwght)
+            bare_dm = (
+                bare_up,
+                bare_up if nspin == 1 else self.DR(self._bare_density(eigvec_dn), kwght),
+            )
+
         for orb, v in self.uVals.items():
             basis_dm, basis_2e = manifolds[orb]
 
@@ -1719,30 +2044,434 @@ class ACBN0:
             if nspin == 2:
                 DR_dn = self.DR(dk_dn, kwght)
 
+            delta_F0, F0_radial = self._monopole_shift([gauss_basis[i] for i in basis_2e], orb)
             data = {
                 'DR_up': DR_up,
                 'DR_dn': DR_dn,
                 'basis': gauss_basis,
                 'basis_2e': basis_2e,
+                'delta_F0': delta_F0,
             }
+            if self.screening == 'rpa':
+                data['DR_up_bare'], data['DR_dn_bare'] = bare_dm
             uj = self._hartree_numerators(data)
-            num_U = uj['U']
-            num_J = uj['J']
-
-            U = U_eff = self.HARTREE_TO_EV * num_U / den_U
-            if den_J == 0:
-                J = 'Inf'
-            else:
-                J = self.HARTREE_TO_EV * num_J / den_J
-                U_eff -= J
-
-            with open(f'{orb}_UJ.txt', 'w') as f:
-                f.write(f'U : {U}\nJ : {J}\nU_eff : {U_eff}\n')
-
-            self.last_UJ[orb] = {'U': U, 'J': J, 'U_eff': U_eff}
-            uVals[orb] = U if (self.hubbard_J and J != 'Inf') else U_eff
+            info = self._map_UJ(uj, den_U, den_J, delta_F0, F0_radial)
+            if self.screening == 'rpa':
+                info['F0_rpa_discrete'] = self.HARTREE_TO_EV * self._rpa_result['F0_discrete'][orb]
+            self.last_UJ[orb] = info
+            self._write_UJ(orb, info)
+            uVals[orb] = self._card_value(info)
 
         return uVals
+
+    @staticmethod
+    def _bare_density(eig_cache: list) -> np.ndarray:
+        """``D(k) = sum_occ c^* c^T`` per k (the convention of :meth:`Dk`) without the renormalization.
+
+        Parameters
+        ----------
+        eig_cache : list of (eig, vec)
+            :meth:`_eigh_all_k` (eV, E_F = 0; occupied: ``eig <= 0``).
+
+        Returns
+        -------
+        ndarray, shape (nbasis, nbasis, nk), complex
+        """
+        nb = eig_cache[0][1].shape[0]
+        D_k = np.zeros((nb, nb, len(eig_cache)), dtype=complex)
+        for ik, (eig, vec) in enumerate(eig_cache):
+            occ = vec[:, eig <= 0.0]
+            D_k[:, :, ik] = np.conj(occ) @ occ.T
+        return D_k
+
+    @staticmethod
+    def _read_alat(fname: str) -> float:
+        """Lattice parameter (bohr) of a ``pw.x`` output."""
+        with open(fname) as f:
+            for line in f:
+                if 'lattice parameter (alat)' in line:
+                    return float(line.split()[4])
+        raise RuntimeError(f'no lattice parameter in {fname}')
+
+    def _rpa_screening(
+        self,
+        eig_sets: list,
+        Sks: np.ndarray,
+        kpnts: np.ndarray,
+        hub_idx: np.ndarray,
+        shells: dict,
+        lattice_bohr: np.ndarray,
+        coords_bohr: np.ndarray,
+        volume_bohr3: float,
+    ) -> dict:
+        """Monopole shifts of ``screening='rpa'`` (:func:`PAOFLOW.acbn0_rpa.evaluate`).
+
+        Builds the input of the worker (band energies, Löwdin coefficients :math:`S^{1/2}c`, the
+        crystal coordinates of the grid, the PAO metadata and the radial densities of the Hubbard
+        shells), runs ``compute_rpa.py`` under ``mpi_hartree`` and stores the shifts per
+        Hubbard orbital (:attr:`_rpa_delta`). :attr:`screening_info` keeps the Thomas-Fermi
+        entries of :meth:`_screening_length` (``'lambda'`` becomes ``'lambda_tf'``) and adds the
+        constrained :math:`\\lambda_c` (``'lambda'``), ``'eps_inf'``, ``'q_c'``, ``'q_min'``,
+        ``'n_q'``, ``'n_G'`` and ``'singular_weight'``.
+
+        Parameters
+        ----------
+        eig_sets : list
+            One :meth:`_eigh_all_k` result per spin channel.
+        Sks : ndarray, shape (n, n, nk)
+        kpnts : ndarray, shape (nk, 3)
+            ``k.txt``: Cartesian, units of :math:`2\\pi/a`.
+        hub_idx : ndarray
+            PAO indices of all Hubbard manifolds (the constraint).
+        shells : dict
+            ``orb -> list of CGBF`` of the shell on the first atom of the species.
+        lattice_bohr, coords_bohr : ndarray
+            Rows :math:`\\mathbf a_i` and atomic positions (bohr).
+        volume_bohr3 : float
+        """
+        alat = self._read_alat('scf.out')
+        kcrys = np.asarray(kpnts, dtype=float) @ np.asarray(lattice_bohr).T / alat
+        sqrt_s = []
+        for ik in range(Sks.shape[2]):
+            w, v = np.linalg.eigh(Sks[:, :, ik])
+            sqrt_s.append((v * np.sqrt(np.maximum(w, 0.0))) @ np.conj(v).T)
+        eigs, cts = [], []
+        for cache in eig_sets:
+            eigs.append(np.array([eig for eig, _ in cache]))
+            cts.append(np.array([sqrt_s[ik] @ vec for ik, (_, vec) in enumerate(cache)]))
+        meta = self._load_pao_basis_meta()
+        r = self._RADIAL_GRID
+        data = {
+            'eig': eigs,
+            'ct': cts,
+            'kcrys': kcrys,
+            'lattice': np.asarray(lattice_bohr, dtype=float),
+            'positions': np.asarray(coords_bohr, dtype=float),
+            'orbitals': [
+                (m['index'], m['atom'], m['elem'], m['l'], m['m'], m['label']) for m in meta
+            ],
+            'basispath': self.basispath,
+            'hub_idx': np.asarray(hub_idx, dtype=int),
+            'sigma_eV': self._screening_sigma(),
+            'g_s': 2.0 if len(eig_sets) == 1 else 1.0,
+            'volume': float(volume_bohr3),
+            'shells': {orb: (r, shell_radial_density(g, r)) for orb, g in shells.items()},
+            'qstep': self.rpa_qstep,
+            'qmax': self.rpa_qmax,
+            'intraband': self.rpa_intraband,
+        }
+        with open(join(self.outputdir, 'rpa_in.pkl'), 'wb') as f:
+            pickle.dump(data, f)
+        command = f'{self.mpi_hartree} {self._python_exec()} compute_rpa.py'
+        subprocess.run([tok for tok in command.split(' ') if tok], check=True)
+        with open(join(self.outputdir, 'rpa_out.pkl'), 'rb') as f:
+            result = pickle.load(f)
+        self._rpa_result = result
+        self._rpa_delta = dict(result['delta_F0'])
+        info = dict(self.screening_info)
+        info['lambda_tf'] = info.pop('lambda', 0.0)
+        info.update(
+            {
+                'lambda': result['lambda_c'],
+                'k_F': np.pi * result['lambda_c'] ** 2 / 4.0,
+                'eps_inf': result['eps_inf'],
+                'q_c': result['q_c'],
+                'q_min': result['q_min'],
+                'n_q': result['n_q'],
+                'n_G': result['n_G'],
+                'singular_weight': result['singular_weight'],
+                'intraband': result['intraband'],
+                'eps_inf_fd': result['eps_inf_fd'],
+                'head': result['head'],
+                'shift_eV': result['shift_eV'],
+                'gap_reference_eV': result['gap_reference_eV'],
+            }
+        )
+        self.screening_info = info
+        print(
+            f'ACBN0 screening (rpa, intraband {result["intraband"]}): lambda_c '
+            f'{result["lambda_c"]:.4f} bohr^-1, eps_inf {result["eps_inf"]:.3f}, '
+            + ', '.join(f'dF0 {o} {HARTREE_TO_EV * d:.3f} eV' for o, d in self._rpa_delta.items()),
+            flush=True,
+        )
+        return info
+
+    def _map_UJ(
+        self,
+        uj: dict,
+        den_U: float,
+        den_J: float,
+        delta_F0: float = 0.0,
+        F0_radial: float | None = None,
+    ) -> dict:
+        """U, J (eV) of the chosen ``mapping`` from the numerators of :class:`ACBN0_Hartree`.
+
+        Parameters
+        ----------
+        uj : dict
+            ``tmp_uj.pkl``: numerators ``'U'``, ``'J'`` (Hartree) and, from
+            :meth:`ACBN0_Hartree._shell_extras`, ``'X'``, ``'mono'``, ``'F0'``,
+            ``'J_S_bare'``, ``'kappa'``.
+        den_U, den_J : float
+            Denominators (:meth:`_acbn0_denominator`).
+        delta_F0 : float
+            Monopole shift applied to the integrals (Hartree, :meth:`_monopole_shift`).
+        F0_radial : float or None
+            Bare F0 of the radial density (Hartree), a check of ``delta_F0``'s density.
+
+        Returns
+        -------
+        dict
+            ``'U'``, ``'J'``, ``'U_eff'`` of the mapping; ``'U_card'``, ``'J_card'``, the values
+            QE receives in the Liechtenstein form (``hubbard_J``); the published and self-free
+            values and the monopole diagnostics when available.
+
+        Notes
+        -----
+        Self-free: :math:`U = (N_U - X)/D_U`, :math:`J = (N_J - X)/D_J`. For a diagonal density
+        matrix the monopole part of :math:`N_J - X` vanishes, so J holds F2, F4 only, and the
+        monopole part of U is :math:`U_S = F^0_{\\rm scr}\\, \\mathrm{mono}/D_U` (the
+        renormalized F0). The Slater J is :math:`J_S = J/\\kappa`. A one-orbital shell has no
+        same-spin pair: J = 0. The published J of such a shell is infinite and ``U_eff = U``.
+        """
+        h = self.HARTREE_TO_EV
+        U_pub = h * uj['U'] / den_U
+        J_pub = h * uj['J'] / den_J if den_J != 0 else float('inf')
+        info = {'U_published': U_pub, 'J_published': J_pub}
+        if 'X' in uj:
+            U_sf = h * (uj['U'] - uj['X']) / den_U
+            J_sf = h * (uj['J'] - uj['X']) / den_J if den_J != 0 else 0.0
+            F0_scr = uj['F0'] - delta_F0
+            kappa = uj['kappa']
+            info.update(
+                {
+                    'U_self_free': U_sf,
+                    'J_self_free': J_sf,
+                    'U_S': h * F0_scr * uj['mono'] / den_U,
+                    'J_S': J_sf / kappa if (den_J != 0 and kappa) else 0.0,
+                    'X': uj['X'],
+                    'rho_pairs': uj['mono'] / den_U,
+                    'F0_bare': h * uj['F0'],
+                    'F0_screened': h * F0_scr,
+                    'J_S_bare': h * uj['J_S_bare'],
+                    'kappa': kappa,
+                }
+            )
+            if F0_radial is not None:
+                info['F0_radial'] = h * F0_radial
+        if self.mapping == 'self_free':
+            if 'X' not in uj:
+                raise RuntimeError(
+                    'mapping="self_free" needs the self-pair term X from ACBN0_Hartree.'
+                )
+            U, J = info['U_self_free'], info['J_self_free']
+            info['U_card'], info['J_card'] = info['U_S'], info['J_S']
+        else:
+            U, J = U_pub, J_pub
+            info['U_card'], info['J_card'] = U, J
+        if 'U_bare_P' in uj:
+            # the same mapping with the bare density matrix in the numerators (diagnostic)
+            if self.mapping == 'self_free':
+                ub = h * (uj['U_bare_P'] - uj['X_bare_P']) / den_U
+                jb = h * (uj['J_bare_P'] - uj['X_bare_P']) / den_J if den_J != 0 else 0.0
+            else:
+                ub = h * uj['U_bare_P'] / den_U
+                jb = h * uj['J_bare_P'] / den_J if den_J != 0 else float('inf')
+            info.update(
+                {
+                    'U_bare_P': ub,
+                    'J_bare_P': jb,
+                    'U_eff_bare_P': ub - jb if np.isfinite(jb) else ub,
+                    'rho_pairs_bare_P': uj['mono_bare_P'] / den_U,
+                }
+            )
+        info.update({'U': U, 'J': J, 'U_eff': U - J if np.isfinite(J) else U})
+        if self.screening is not None:
+            info.update({f'screening_{k}': v for k, v in self.screening_info.items()})
+        return info
+
+    def _card_value(self, info: dict) -> float:
+        """The U that QE receives: ``U_eff`` (Dudarev) or ``U_card`` (Liechtenstein, ``hubbard_J``)."""
+        if self.hubbard_J and np.isfinite(info['J_card']):
+            return info['U_card']
+        return info['U_eff']
+
+    #: diagnostics written to ``<orb>_UJ.txt`` after U, J, U_eff
+    _UJ_DIAGNOSTICS = (
+        'U_published',
+        'J_published',
+        'U_self_free',
+        'J_self_free',
+        'U_S',
+        'J_S',
+        'rho_pairs',
+        'F0_bare',
+        'F0_radial',
+        'F0_screened',
+        'J_S_bare',
+        'kappa',
+        'screening_lambda',
+        'screening_k_F',
+        'screening_dos_total',
+        'screening_dos_hubbard',
+        'screening_dos_screening',
+        'screening_sigma',
+        'screening_volume',
+        'screening_lambda_tf',
+        'screening_eps_inf',
+        'screening_q_c',
+        'screening_q_min',
+        'screening_n_q',
+        'screening_n_G',
+        'screening_singular_weight',
+        'screening_intraband',
+        'screening_eps_inf_fd',
+        'screening_head',
+        'screening_shift_eV',
+        'screening_gap_reference_eV',
+        'F0_rpa_discrete',
+        'U_bare_P',
+        'J_bare_P',
+        'U_eff_bare_P',
+        'rho_pairs_bare_P',
+    )
+
+    def _write_UJ(self, orb: str, info: dict, extra: list[str] | None = None) -> None:
+        """Write ``<orb>_UJ.txt``: U, J, U_eff, then ``extra`` lines and the diagnostics.
+
+        The diagnostics are written only when the mapping or the screening is not the default,
+        so the published ACBN0 file keeps its three lines (plus ``extra``).
+        """
+        with open(f'{orb}_UJ.txt', 'w') as f:
+            f.write(f'U : {info["U"]}\nJ : {info["J"]}\nU_eff : {info["U_eff"]}\n')
+            f.writelines(extra or [])
+            if self.mapping != 'published' or self.screening is not None:
+                f.write(f'# mapping {self.mapping}, screening {self.screening}\n')
+                f.writelines(
+                    f'{key} : {info[key]}\n' for key in self._UJ_DIAGNOSTICS if key in info
+                )
+
+    def _screening_sigma(self) -> float:
+        """Gaussian width (eV) for the density of states at E_F: ``screening_smearing``, else the
+        template's ``degauss``, else 0.1 eV."""
+        if self.screening_smearing is not None:
+            return self.screening_smearing
+        deg = self.blocks.get('system', {}).get('degauss')
+        if deg is None:
+            return 0.1
+        text = str(deg).strip().rstrip(',').strip().lower().replace('d', 'e')
+        return float(text) * RYDBERG_TO_EV
+
+    @staticmethod
+    def _fermi_level_dos(
+        eig_sets: list,
+        Sks: np.ndarray,
+        kwght: np.ndarray,
+        hub_idx: np.ndarray,
+        sigma: float,
+        spin_factor: float,
+    ) -> tuple[float, float]:
+        """Total and Hubbard-manifold densities of states at E_F = 0 (states/eV/cell).
+
+        Parameters
+        ----------
+        eig_sets : list
+            One :meth:`_eigh_all_k` result (per-k ``(eig, vec)``, eV, E_F = 0) per spin channel.
+        Sks : ndarray, shape (n, n, nk)
+            Overlap matrices.
+        kwght : ndarray
+            k weights (normalized here).
+        hub_idx : ndarray
+            PAO indices of the Hubbard manifolds (all shells with a U, every atom).
+        sigma : float
+            Width (eV) of the Gaussian :math:`\\exp(-(\\epsilon/\\sigma)^2)/(\\sigma\\sqrt\\pi)`.
+        spin_factor : float
+            2 for ``nspin = 1``, else 1 (one electron per spinor band or per spin channel).
+
+        Returns
+        -------
+        (float, float)
+            :math:`N(E_F)` and its Mulliken weight on the Hubbard manifolds.
+        """
+        kw = np.asarray(kwght, dtype=float)
+        kw = kw / kw.sum()
+        n_tot = n_hub = 0.0
+        for cache in eig_sets:
+            for ik, (eig, vec) in enumerate(cache):
+                sel = np.abs(eig) < 8.0 * sigma
+                if not np.any(sel):
+                    continue
+                delta = np.exp(-((eig[sel] / sigma) ** 2)) / (sigma * np.sqrt(np.pi))
+                c = vec[:, sel]
+                sc = Sks[:, :, ik] @ c
+                w = np.real(np.sum(np.conj(c[hub_idx]) * sc[hub_idx], axis=0))
+                n_tot += kw[ik] * float(delta.sum())
+                n_hub += kw[ik] * float(np.sum(delta * w))
+        return spin_factor * n_tot, spin_factor * n_hub
+
+    def _screening_length(
+        self,
+        eig_sets: list,
+        Sks: np.ndarray,
+        kwght: np.ndarray,
+        hub_idx: np.ndarray,
+        spin_factor: float,
+        volume_bohr3: float,
+    ) -> dict:
+        """Thomas-Fermi wave vector of the carriers outside the Hubbard manifolds.
+
+        :math:`\\lambda^2 = 4\\pi N_r(E_F)/\\Omega` with :math:`N_r = N - N_{\\rm Hub}`
+        (:meth:`_fermi_level_dos`) and :math:`k_F = \\pi\\lambda^2/4` (free-electron gas with the
+        same density of states). In an insulator E_F is the middle of the gap
+        (:func:`PAOFLOW.acbn0_rpa.gap_reference`; with fixed occupations PAOFLOW puts the
+        valence-band maximum at 0), so :math:`\\lambda = 0`. Stored in :attr:`screening_info`
+        and returned.
+        """
+        from .acbn0_rpa import gap_reference, shift_window
+
+        sigma = self._screening_sigma()
+        energies = [np.array([eig for eig, _ in cache]) for cache in eig_sets]
+        valid, _ = shift_window(energies, tol=1.0e-4 * HARTREE_TO_EV)
+        e_ref = gap_reference(energies, valid, sigma)
+        if e_ref != 0.0:
+            eig_sets = [[(eig - e_ref, vec) for eig, vec in cache] for cache in eig_sets]
+        n_tot, n_hub = self._fermi_level_dos(eig_sets, Sks, kwght, hub_idx, sigma, spin_factor)
+        n_r = max(n_tot - n_hub, 0.0)
+        lam = thomas_fermi_lambda(n_r, volume_bohr3)
+        self.screening_info = {
+            'lambda': lam,
+            'k_F': np.pi * lam**2 / 4.0,
+            'dos_total': n_tot,
+            'dos_hubbard': n_hub,
+            'dos_screening': n_r,
+            'sigma': sigma,
+            'volume': volume_bohr3,
+            'gap_reference_eV': e_ref,
+        }
+        print(
+            f'ACBN0 screening ({self.screening}): N(E_F) {n_tot:.4f}, Hubbard {n_hub:.4f}, '
+            f'screening {n_r:.4f} states/eV/cell; lambda {lam:.4f} bohr^-1',
+            flush=True,
+        )
+        return self.screening_info
+
+    #: radial grid (bohr) of the shell densities for the screened monopole
+    _RADIAL_GRID = np.linspace(0.0, 20.0, 4001)
+
+    def _monopole_shift(self, gauss, orb: str | None = None) -> tuple[float, float | None]:
+        """``F0 - F0_scr`` (Hartree) of a shell, and its bare F0 from the radial density.
+
+        Returns ``(0.0, None)`` without ``screening``. Needs :meth:`_screening_length` first, and
+        for ``'rpa'`` :meth:`_rpa_screening`, whose shift of ``orb`` is returned.
+        """
+        if self.screening is None:
+            return 0.0, None
+        r = self._RADIAL_GRID
+        rho = shell_radial_density(gauss, r)
+        if self.screening == 'rpa':
+            return float(self._rpa_delta[orb]), monopole_coulomb(r, rho)
+        shift = screened_monopole_shift(r, rho, self.screening_info['lambda'], self.screening)
+        return shift, monopole_coulomb(r, rho)
 
     #: Hartree to eV, the factor of the ACBN0 U and J.
     HARTREE_TO_EV = 27.211396132
@@ -1822,13 +2551,17 @@ class ACBN0:
             out[atom] = idx
         return out
 
-    def _run_acbn0_noncollinear(self, coords: np.ndarray) -> dict:
+    def _run_acbn0_noncollinear(
+        self, coords: np.ndarray, volume_bohr3: float | None = None
+    ) -> dict:
         """ACBN0 U and J from a spinor (noncollinear, fully relativistic) PAO Hamiltonian.
 
         Parameters
         ----------
         coords : ndarray, shape (nat, 3)
             Cartesian positions (Angstrom) from ``scf.out``.
+        volume_bohr3 : float, optional
+            Cell volume (bohr³); needed with ``screening``.
 
         Returns
         -------
@@ -1889,6 +2622,14 @@ class ACBN0:
         eigvec = self._eigh_all_k(Hks, Sks)
         kwght = np.asarray(kwght, dtype=float)
 
+        if self.screening is not None:
+            if volume_bohr3 is None:
+                raise ValueError('ACBN0 screening needs the cell volume.')
+            hub_idx = np.unique(
+                np.concatenate([idx for _, _, blocks in shells.values() for idx in blocks.values()])
+            )
+            self._screening_length([eigvec], Sks, kwght, hub_idx, 1.0, volume_bohr3)
+
         uVals = {}
         for orb, (species, horb, blocks) in shells.items():
             n_orb = 2 * horb + 1
@@ -1911,48 +2652,41 @@ class ACBN0:
                 raise RuntimeError(
                     f'ACBN0 (noncollinear): {len(gauss)} Gaussians for {orb!r}, expected {n_orb}.'
                 )
+            delta_F0, F0_radial = self._monopole_shift(gauss)
             uj = self._hartree_numerators(
-                {'D_spin': D_spin, 'basis': gauss, 'basis_2e': np.arange(n_orb)}
+                {
+                    'D_spin': D_spin,
+                    'basis': gauss,
+                    'basis_2e': np.arange(n_orb),
+                    'delta_F0': delta_F0,
+                }
             )
 
-            U = self.HARTREE_TO_EV * uj['U'] / den_U
-            J = self.HARTREE_TO_EV * uj['J'] / den_J if den_J != 0 else float('inf')
-            U_eff = U - J
-            info = {
-                'U': U,
-                'J': J,
-                'U_eff': U_eff,
-                'J_like_spin': self.HARTREE_TO_EV * uj['J_like'] / den_J
-                if den_J != 0
-                else float('inf'),
-                'num_U': uj['U'],
-                'num_J': uj['J'],
-                'num_J_flip': uj['J_flip'],
-                'den_U': den_U,
-                'den_J': den_J,
-                'n_up': n_up.tolist(),
-                'n_dn': n_dn.tolist(),
-                'N': float(nlm.sum()),
-                'm_spin': float(n_up.sum() - n_dn.sum()),
-            }
+            info = self._map_UJ(uj, den_U, den_J, delta_F0, F0_radial)
+            info.update(
+                {
+                    'J_like_spin': self.HARTREE_TO_EV * uj['J_like'] / den_J
+                    if den_J != 0
+                    else float('inf'),
+                    'num_U': uj['U'],
+                    'num_J': uj['J'],
+                    'num_J_flip': uj['J_flip'],
+                    'den_U': den_U,
+                    'den_J': den_J,
+                    'n_up': n_up.tolist(),
+                    'n_dn': n_dn.tolist(),
+                    'N': float(nlm.sum()),
+                    'm_spin': float(n_up.sum() - n_dn.sum()),
+                }
+            )
             self.last_UJ[orb] = info
-            with open(f'{orb}_UJ.txt', 'w') as f:
-                f.write(f'U : {U}\nJ : {J}\nU_eff : {U_eff}\n')
-                f.write('# noncollinear ACBN0 (real harmonics x spin along z)\n')
-                keys = (
-                    'J_like_spin',
-                    'num_U',
-                    'num_J',
-                    'num_J_flip',
-                    'den_U',
-                    'den_J',
-                    'N',
-                    'm_spin',
-                )
-                f.writelines(f'{key} : {info[key]}\n' for key in keys)
-                f.write(f'n_up : {" ".join(f"{v:.6f}" for v in n_up)}\n')
-                f.write(f'n_dn : {" ".join(f"{v:.6f}" for v in n_dn)}\n')
-            uVals[orb] = U if self.hubbard_J else U_eff
+            keys = ('J_like_spin', 'num_U', 'num_J', 'num_J_flip', 'den_U', 'den_J', 'N', 'm_spin')
+            extra = ['# noncollinear ACBN0 (real harmonics x spin along z)\n']
+            extra += [f'{key} : {info[key]}\n' for key in keys]
+            extra.append(f'n_up : {" ".join(f"{v:.6f}" for v in n_up)}\n')
+            extra.append(f'n_dn : {" ".join(f"{v:.6f}" for v in n_dn)}\n')
+            self._write_UJ(orb, info, extra)
+            uVals[orb] = self._card_value(info)
         return uVals
 
     def getbasis(self, basis, species, lattice, coords):

@@ -173,6 +173,8 @@ def test_noncollinear_driver_gives_the_collinear_u_and_j_without_spin_orbit(tmp_
     driver._pao_meta = None
     driver.uVals = {'Fe-3d': 1.0}
     driver.hubbard_J = False
+    driver.mapping = 'published'
+    driver.screening = None
     driver.last_UJ = {}
     monkeypatch.setattr(driver, 'read_ham_data', lambda nspin: (None, weights, s_jm, h_jm, None))
     monkeypatch.setattr(driver, '_atom_shell_gaussians', lambda *args: [object()] * n_d)
