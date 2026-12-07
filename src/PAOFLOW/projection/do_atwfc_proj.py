@@ -972,7 +972,8 @@ def read_QE_wfc(data_controller, ik, ispin, orthonormalize=True):
     ik : int
         Zero-based k-point index.
     ispin : int
-        Spin index (0 = down, 1 = up for ``nspin = 2``).
+        Spin index for ``nspin = 2``: 0 = up (``wfcup``), 1 = down (``wfcdw``), the order of the
+        eigenvalues in :func:`PAOFLOW.inputs.read_QE_xml` (first ``nbnd_up`` block = spin 0).
     orthonormalize : bool, optional
         Loewdin-orthonormalise the bands with the plain plane-wave overlap (default). Pass
         ``False`` when the overlap operator of the pseudopotentials is applied explicitly
@@ -1002,14 +1003,19 @@ def read_QE_wfc(data_controller, ik, ispin, orthonormalize=True):
         else:
             wfc['wfc'] = np.asarray(wfc['wfc'])
         return gkspace, wfc
+    # Spin 0 is the first (up) block of the eigenvalues read from the XML, so it must read
+    # wfcup (QE ispin 1).  Until 6 Dec 2026 spin 0 read wfcdw: every nspin = 2 Hamiltonian
+    # paired the up eigenvalues with the down eigenvectors (and vice versa), invisible in the
+    # on-grid spectra (exact by construction) but not in H(k) itself.
     if attr['nspin'] == 1 or attr['nspin'] == 4:
         wfcfile = f'wfc{ik + 1}'
     elif attr['nspin'] == 2 and ispin == 0:
-        wfcfile = f'wfcdw{ik + 1}'
-    elif attr['nspin'] == 2 and ispin == 1:
         wfcfile = f'wfcup{ik + 1}'
+    elif attr['nspin'] == 2 and ispin == 1:
+        wfcfile = f'wfcdw{ik + 1}'
     else:
-        print('no wfc file found')
+        raise ValueError('read_QE_wfc: nspin = %s, ispin = %s' % (attr['nspin'], ispin))
+    qe_spin = ispin + 1 if attr['nspin'] == 2 else None  # QE header: 1 = up, 2 = down
 
     try:
         with FortranFile(os.path.join(attr['fpath'], wfcfile + '.dat'), 'r') as f:
@@ -1071,6 +1077,10 @@ def read_QE_wfc(data_controller, ik, ispin, orthonormalize=True):
         except:
             raise Exception('no wfc file found')
 
+    if qe_spin is not None and int(ispin) != qe_spin:
+        raise ValueError(
+            '%s: QE spin %d in the header, expected %d' % (wfcfile, int(ispin), qe_spin)
+        )
     wfc = np.asarray(wfc)
     unfolded = False
     if gamma_only:

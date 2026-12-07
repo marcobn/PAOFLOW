@@ -118,7 +118,7 @@ class PAOFLOW:
         replacing ``projwfc.x``.
     read_atomic_proj_QE()
         Read pre-computed projections from QE's ``atomic_proj.xml``.
-    projectability(pthr, shift)
+    projectability(pthr, shift, k_weights)
         Identify and optionally shift low-projectability bands.
     pao_hamiltonian(shift_type, insulator, write_binary, expand_wedge, symmetrize, …)
         Build the real-space Hamiltonian ``H(R)`` (stored as ``HRs``) and the
@@ -988,13 +988,17 @@ class PAOFLOW:
         arry['basis'] = basis
 
     @sparse_shared
-    def projectability(self, pthr=0.95, shift='auto'):
+    def projectability(self, pthr=0.95, shift='auto', k_weights=False):
         """
         Calculate the Projectability Matrix to determine how many states need to be shifted
 
         Arguments:
             pthr (float): The minimum allowed projectability for high projectability states
             shift (str or float): If 'auto' the shift will be automatic. Otherwise the shift will be the value of 'shift'
+            k_weights (bool): Average the projectability with the BZ weights of the k-points (``kpnts_wght``)
+                instead of the plain mean over the stored k-points.  On an irreducible-wedge nscf this gives the
+                full-grid band count and 'auto' shift (use it with ``pao_hamiltonian(expand_wedge=True)``); on a full
+                grid it changes nothing.  Default False (the plain mean).
 
         Returns:
             None
@@ -1007,6 +1011,7 @@ class PAOFLOW:
             attr['pthr'] = pthr
         if 'shift' not in attr:
             attr['shift'] = shift
+        attr['projectability_k_weights'] = bool(k_weights)
 
         try:
             do_projectability(self.data_controller)
@@ -1551,58 +1556,215 @@ class PAOFLOW:
         temperature=0.0,
         degeneracy_tol=1.0e-6,
         fname='orbital_magnetization',
+        method='itinerant',
+        sphere_radius=None,
+        orbital_angular_momentum=None,
+        inter_site=False,
     ):
         """
-        Orbital magnetization per cell against the chemical potential (modern theory, mu_B)
+        Orbital magnetization per cell against the chemical potential (mu_B)
 
-        M(mu) = (g / N_k) sum_nk f_nk [m_nk + (e / hbar)(mu - e_nk) Omega_nk], g = 2 for
+        Itinerant part (Berry-phase formula of the modern theory with the velocity of
+        gradient_and_momenta): M(mu) = (g / N_k) sum_nk [f_nk m_nk + (e / hbar) w_nk Omega_nk],
+        w = kT ln(1 + exp((mu - e)/kT)) (= (mu - e) theta(mu - e) at T = 0), g = 2 for
         spin-degenerate bands, 1 otherwise. In the gap of a Chern insulator dM/dmu = (e/h) C times
-        the cell area (Streda). Call it after pao_eigh and gradient_and_momenta (it calls
-        orbital_moment if needed); writes <fname>.dat (mu, Mx, My, Mz). Sparse run: supported
-        while nawf <= dense_n_max; the moments are computed in the same mesh pass.
+        the cell area (Streda). With point orbitals (models) it is the whole orbital magnetization.
+
+        In a basis of atomic orbitals the circulation inside each atom is the atom-centred moment
+        -mu_B <L> of the on-site blocks ('aca', the atom-centred approximation of all-electron
+        codes); 'modern' adds it to the itinerant part. The itinerant part must then come from
+        the velocity of the orbital centres, gradient_and_momenta(position_dipoles=False): the
+        intra-atomic dipoles would count part of the atomic circulation a second time. By default
+        L is that of the atomic orbitals and the terms that couple the angular momentum about one
+        atom to the orbitals of another are left out; inter_site=True takes the angular momentum of
+        the Löwdin orbitals about their centres from two-centre tables
+        (hamiltonian/orbital_angular_momentum.py), and the atom-centred part splits into the
+        dressed on-site part (same-atom blocks, the 'aca' column) and the inter-site part
+        (docs/internals/magnetic-fields.md).
+
+        Call it after pao_eigh and gradient_and_momenta (it calls orbital_moment if needed).
+        Writes <fname>.dat: mu, M (the method's total), the atom-centred part, the moment term
+        sum f m and the Berry term sum w Omega (three components each; zero when not computed),
+        and with inter_site the inter-site part; with an atom-centred part also
+        <fname>_aca_shells.dat (per atom and shell). The parts are kept in
+        arrays['orbital_magnetization_parts']. Sparse run: 'itinerant' only, while
+        nawf <= dense_n_max; the moments are computed in the same mesh pass.
 
         Arguments:
             emin, emax, ne: the chemical potentials (eV, relative to the Fermi level of 'E_k')
             temperature (float): electronic temperature (K); 0 gives step occupations
             degeneracy_tol (float): see orbital_moment
+            method (str): 'itinerant' (default), 'aca' or 'modern' (= aca + itinerant)
+            sphere_radius (float or dict): restrict the atom-centred moment to spheres of this
+                radius (bohr; a dict maps species to radii), with the radial densities of the
+                projection basis: the muffin-tin ACA. None (default) keeps the whole orbital.
+            orbital_angular_momentum (array (3, nawf, nawf)): L in the orbital basis, for models
+                (DFT runs build it with orbital_operator)
+            inter_site (bool): the angular momentum of the Löwdin orbitals with the inter-site
+                terms (DFT runs with norm-conserving pseudopotentials; not with sphere_radius)
 
         Returns:
             tuple: chemical potentials (ne,) and M (ne, 3) in mu_B per cell
         """
         from mpi4py import MPI
 
-        from .response.orbital_moment import magnetization_density
+        from .response.orbital_moment import (
+            atomic_moments,
+            magnetization_terms,
+            occupations_and_grand_weights,
+            sphere_weights,
+        )
 
         arry, attr = self.data_controller.data_dicts()
         chemical = np.linspace(emin, emax, ne)
         total = np.zeros((ne, 3))
         try:
-            if 'orbital_moment' not in arry:
+            if method not in ('itinerant', 'aca', 'modern'):
+                raise ValueError(f"method must be 'itinerant', 'aca' or 'modern', not {method!r}")
+            itinerant, atomic = method != 'aca', method != 'itinerant'
+            if itinerant and atomic and attr.get('velocity_dipoles', False):
+                raise ValueError(
+                    "method='modern' needs the velocity of the orbital centres: the position dipoles "
+                    'would count the circulation inside the atoms twice. Call '
+                    'gradient_and_momenta(position_dipoles=False) before it.'
+                )
+            if sphere_radius is not None and not atomic:
+                raise ValueError("sphere_radius applies to the atom-centred part ('aca', 'modern')")
+            if inter_site and not atomic:
+                raise ValueError("inter_site applies to the atom-centred part ('aca', 'modern')")
+            if inter_site and (sphere_radius is not None or orbital_angular_momentum is not None):
+                raise ValueError(
+                    'inter_site builds L from the projection basis: no sphere_radius or '
+                    'orbital_angular_momentum with it'
+                )
+            if itinerant and 'orbital_moment' not in arry:
                 self.orbital_moment(degeneracy_tol)
             energies = arry['E_k']
             nk, nb, nspin = energies.shape
             spin_factor = 2.0 if (nspin == 1 and not attr.get('dftSO', False)) else 1.0
             kT = 8.617333262e-5 * float(temperature)
-            local = np.zeros((ne, 3))
+
+            # blocks of the atom-centred moment: every (atom, shell), then every atom
+            labels, blocks, weights, shells, band_local = [], [], np.ones(0), None, None
+            if atomic:
+                if 'v_k' not in arry:
+                    raise RuntimeError('the atom-centred moment needs the eigenvectors of pao_eigh')
+                if orbital_angular_momentum is not None:
+                    lmat = np.asarray(orbital_angular_momentum, dtype=complex)
+                elif inter_site:
+                    if not arry.get('atomic_basis'):
+                        raise ValueError('inter_site needs the projection basis of a DFT run')
+                    lmat, band_local = self._lowdin_angular_momentum(nb)
+                else:
+                    self._orbital_operator_for_fields()
+                    lmat = np.asarray(arry['Lj'])
+                try:
+                    from .hamiltonian.stoner import shell_groups
+
+                    shells = shell_groups(arry, attr)
+                except (KeyError, ValueError):
+                    shells = None  # a model: one block, the whole basis
+                if shells is None:
+                    if sphere_radius is not None or inter_site:
+                        raise ValueError(
+                            'sphere_radius and inter_site need the radial functions of a '
+                            'projection basis'
+                        )
+                    labels, blocks, weights = ['all'], [np.arange(lmat.shape[-1])], np.ones(1)
+                else:
+                    atoms = list(dict.fromkeys(s['atom'] for s in shells))
+                    species = {s['atom']: s['species'] for s in shells}
+                    labels = [
+                        f'{s["species"]}{atoms.index(s["atom"]) + 1}:{s["label"]}' for s in shells
+                    ]
+                    blocks = [np.asarray(s['orbitals']) for s in shells]
+                    if sphere_radius is None:
+                        weights = np.ones(len(shells))
+                    else:
+                        weights = np.array([
+                            sphere_weights([s], sphere_radius[s['species']] if isinstance(sphere_radius, dict)
+                                           else float(sphere_radius))[0]
+                            for s in shells
+                        ])  # fmt: skip
+                    # the whole on-site block of each atom keeps L between shells of equal l
+                    shell_blocks = list(blocks)
+                    for a, atom in enumerate(atoms):
+                        labels.append(f'{species[atom]}{a + 1}')
+                        blocks.append(np.concatenate([b for s, b in zip(shells, shell_blocks, strict=True)
+                                                      if s['atom'] == atom]))  # fmt: skip
+                    weights = np.append(weights, np.ones(len(atoms)))
+
+            nblocks = len(blocks)
+            # moment term, Berry term, Löwdin L with the inter-site terms, blocks
+            local = np.zeros((3 + nblocks, ne, 3))
             for ispin in range(nspin):
                 for ik in range(nk):
-                    local += magnetization_density(
-                        energies[ik, :, ispin],
-                        arry['orbital_moment'][ik, :, :, ispin],
-                        arry['berry_curvature_vector'][ik, :, :, ispin],
-                        chemical,
-                        kT,
-                    )
-            self.comm.Allreduce(local, total, op=MPI.SUM)
-            total *= spin_factor / self.comm.allreduce(nk, op=MPI.SUM)
+                    e = energies[ik, :, ispin]
+                    if itinerant:
+                        m_term, b_term = magnetization_terms(
+                            e,
+                            arry['orbital_moment'][ik, :, :, ispin],
+                            arry['berry_curvature_vector'][ik, :, :, ispin],
+                            chemical,
+                            kT,
+                        )
+                        local[0] += m_term
+                        local[1] += b_term
+                    if atomic:
+                        occupation, _ = occupations_and_grand_weights(e, chemical, kT)
+                        moments = atomic_moments(arry['v_k'][ik, :, :nb, ispin], lmat, blocks)
+                        local[3:] += np.einsum('mn,bnc->bmc', occupation, moments)
+                        if band_local is not None:
+                            local[2] -= occupation @ band_local[ik, :, :, ispin]
+            parts = np.zeros_like(local)
+            self.comm.Allreduce(local, parts, op=MPI.SUM)
+            parts *= spin_factor / self.comm.allreduce(nk, op=MPI.SUM)
+            moment_term, berry_term = parts[0], parts[1]
+            block_parts = parts[3:] * weights[:, None, None]
+            if not atomic:
+                aca = np.zeros((ne, 3))
+            elif shells is None:
+                aca = block_parts[0]
+            elif sphere_radius is None:
+                aca = block_parts[len(shells) :].sum(axis=0)  # the atoms' whole on-site blocks
+            else:
+                aca = block_parts[: len(shells)].sum(axis=0)  # shell by shell, each in its sphere
+            # with inter_site: the whole local moment minus its same-atom (dressed on-site) part
+            inter = parts[2] - aca if band_local is not None else np.zeros((ne, 3))
+            total = aca + inter + moment_term + berry_term
+            arry['orbital_magnetization_parts'] = {
+                'mu': chemical, 'total': total, 'aca': aca, 'inter_site': inter,
+                'moment_term': moment_term, 'berry_term': berry_term,
+                'blocks': dict(zip(labels, block_parts, strict=True)), 'method': method,
+                'sphere_radius': sphere_radius, 'inter_site_terms': bool(inter_site),
+            }  # fmt: skip
             if self.rank == 0:
                 import os
 
+                columns = [chemical, total, aca, moment_term, berry_term]
+                header = (
+                    'mu (eV)   M_x M_y M_z   ACA_x ACA_y ACA_z   sum f m (x y z)   '
+                    'sum w Omega (x y z)'
+                )
+                note = ''
+                if inter_site:
+                    columns.append(inter)
+                    header += '   inter-site (x y z)'
+                    note = '; L of the Löwdin orbitals, ACA = their same-atom blocks'
                 np.savetxt(
                     os.path.join(attr['opath'], fname + '.dat'),
-                    np.column_stack([chemical, total]),
-                    header='mu (eV)   M_x   M_y   M_z (mu_B per cell)',
+                    np.column_stack(columns),
+                    header=f'method {method}; mu_B per cell{note}\n{header}',
                 )
+                if atomic:
+                    np.savetxt(
+                        os.path.join(attr['opath'], fname + '_aca_shells.dat'),
+                        np.column_stack([chemical] + [block_parts[b] for b in range(nblocks)]),
+                        header=(
+                            f'atom-centred moment -mu_B <L> per block (x y z each), sphere radius '
+                            f'{sphere_radius}{note}\nmu (eV)   ' + '   '.join(labels)
+                        ),
+                    )
         except Exception as e:
             self.report_exception('orbital_magnetization')
             if attr['abort_on_exception']:
@@ -1878,6 +2040,61 @@ class PAOFLOW:
         self.orbital_operator(adhoc_SO=attr.get('adhoc_SO', False))
         if 'Lj' not in arry:
             raise ValueError('orbital_operator did not build Lj for this basis')
+
+    def _lowdin_angular_momentum(self, nb, kblock=2048):
+        """Angular momentum of the Löwdin orbitals on this rank's k-points.
+
+        Returns the dressed on-site operator (3, n, n), the k-average of the same-atom blocks of
+        Lambda(k) over the whole grid, and the band expectations <u_nk|Lambda(k)|u_nk>,
+        (nk_local, nb, 3, nspin). Prints the largest difference between the S = 1 limit of the
+        tables and arrays['Lj'] (the basis check).
+        """
+        from mpi4py import MPI
+
+        from .hamiltonian.orbital_angular_momentum import (
+            angular_momentum_on_grid,
+            atomic_angular_momentum_operator,
+            same_site_mask,
+        )
+        from .utils.communication import scatter_full_indices
+
+        arry, attr = self.data_controller.data_dicts()
+        kgrid = np.asarray(arry['kgrid'])
+        nk_total = kgrid.shape[1]
+        if attr.get('mpisize', 1) > 1:
+            kgrid = kgrid[:, scatter_full_indices(nk_total, attr['npool'], self.size, self.rank)]
+        vectors = arry['v_k']
+        nk, n, nspin = vectors.shape[0], vectors.shape[1], vectors.shape[3]
+        if kgrid.shape[1] != nk:
+            raise ValueError(f'v_k holds {nk} k-points, the grid slice {kgrid.shape[1]}')
+        atomic = atomic_angular_momentum_operator(self.data_controller)
+        if atomic.shape[-1] != n:
+            raise ValueError(f'the PAO basis has {atomic.shape[-1]} orbitals, v_k {n}')
+        mask = same_site_mask(arry['_NL_pao_catalog'], attr)
+        on_site = np.zeros((3, n, n), dtype=complex)
+        band = np.zeros((nk, nb, 3, nspin))
+        for start in range(0, nk, kblock):
+            stop = min(start + kblock, nk)
+            local = angular_momentum_on_grid(self.data_controller, kgrid[:, start:stop])
+            on_site += np.where(mask, local, 0.0).sum(axis=0)
+            for ispin in range(nspin):
+                v = vectors[start:stop, :, :nb, ispin]
+                band[start:stop, :, :, ispin] = np.real(
+                    np.einsum('kin,kcin->knc', v.conj(), local @ v[:, None])
+                )
+        total = np.zeros_like(on_site)
+        self.comm.Allreduce(on_site, total, op=MPI.SUM)
+        total /= nk_total
+        total = 0.5 * (total + np.conj(np.transpose(total, (0, 2, 1))))
+        try:
+            self._orbital_operator_for_fields()
+            deviation = float(np.abs(atomic - np.asarray(arry['Lj'])).max())
+        except (KeyError, ValueError):
+            deviation = None
+        arry['orbital_magnetization_lowdin_check'] = deviation
+        if self.rank == 0 and deviation is not None:
+            print(f'  inter-site L: max |L(S = 1) - Lj| = {deviation:.2e}')
+        return total, band
 
     @sparse_base_cell(modifies=False)
     def write_Hamiltonian(self, fname: str = 'hamiltonian.dat') -> None:
@@ -2725,6 +2942,11 @@ class PAOFLOW:
         try:
             if attr['adhoc_SO'] == True:
                 orb_list, atom_indices = build_orb_list_and_indices(arrays['orb_atom'])
+                if 2 * len(orb_list) != attr['nawf']:
+                    raise ValueError(
+                        'orbital_operator: %d orbital labels for an ad-hoc spin-orbit basis of %d spin '
+                        'orbitals (shells %s)' % (len(orb_list), attr['nawf'], arrays.get('shells'))
+                    )
                 arrays['Lj'] = np.zeros((3, attr['nawf'], attr['nawf']), dtype=complex)
 
                 for spol in range(3):
@@ -3130,6 +3352,7 @@ class PAOFLOW:
                 'Use gradient_and_momenta(position_dipoles=True) instead '
                 '(docs/internals/position-dipoles.md).'
             )
+        attr['velocity_dipoles'] = False  # read by orbital_magnetization(method='modern')
         if position_dipoles is None:
             position_dipoles = attr.get('position_dipoles')
         automatic = position_dipoles is None
@@ -3148,6 +3371,7 @@ class PAOFLOW:
             applied = self.position_dipole_correction(
                 level=position_dipole_level, strict=not automatic
             )
+            attr['velocity_dipoles'] = bool(applied)
             if automatic and applied and self.rank == 0 and attr.get('verbose'):
                 print(
                     'Position dipoles added to the velocity (internal projections; '

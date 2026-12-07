@@ -74,7 +74,8 @@ def read_plane_wave_block(
     nspin : int, optional
         1 (or 4 for noncollinear) reads ``wfc<ik>``; 2 reads ``wfcup``/``wfcdw``.
     ispin : int, optional
-        Spin channel for ``nspin = 2`` (0 = down, 1 = up, as the projection reader).
+        Spin channel for ``nspin = 2``: 0 = up (``wfcup``), 1 = down (``wfcdw``), as the
+        projection reader and the XML eigenvalues.
     bands : slice, optional
         Subset of bands to keep.
 
@@ -83,7 +84,7 @@ def read_plane_wave_block(
     PlaneWaveBlock
     """
     if nspin == 2:
-        name = 'wfc%s%d' % ('up' if ispin == 1 else 'dw', ik + 1)
+        name = 'wfc%s%d' % ('up' if ispin == 0 else 'dw', ik + 1)  # spin 0 = up (fixed 6 Dec 2026)
     else:
         name = 'wfc%d' % (ik + 1)
     dat = os.path.join(save_dir, name + '.dat')
@@ -92,6 +93,10 @@ def read_plane_wave_block(
             head = fh.read_ints(np.int32)
             if len(head) != 11 or head[0] != ik + 1:
                 raise ValueError('%s: unexpected header %s' % (dat, head))
+            if nspin == 2 and head[7] != ispin + 1:
+                raise ValueError(
+                    '%s: QE spin %d in the header, expected %d' % (dat, head[7], ispin + 1)
+                )
             xk = np.frombuffer(head[1:7].tobytes(), np.float64).copy()
             gamma_only = head[8] != 0
             _ngw, igwx, npol, nbnd = (int(x) for x in fh.read_ints(np.int32))

@@ -131,6 +131,12 @@ def full_grid_map(
     time_reversal : bool, optional
         Also use ``k -> -k``.
 
+    Notes
+    -----
+    In a magnetic run QE marks the operations combined with time reversal
+    (``group.time_reversal``): they map ``k -> -R k`` and act antiunitarily, so their
+    ``time_reversed`` flag is set even when the global ``time_reversal`` is off.
+
     Raises
     ------
     ValueError
@@ -143,10 +149,12 @@ def full_grid_map(
     labels = np.stack(np.meshgrid(*[np.arange(n) for n in ng], indexing='ij'), axis=-1).reshape(
         -1, 3
     )
+    antiunitary = np.asarray(group.time_reversal, dtype=bool)
     assigned: dict[tuple[int, int, int], tuple[int, int, bool, NDArray[np.int_]]] = {}
     for i, k_irr in enumerate(np.asarray(kpts_irr_cryst, dtype=float)):
-        for trev in [False, True] if time_reversal else [False]:
+        for global_trev in [False, True] if time_reversal else [False]:
             for isym in range(group.nsym):
+                trev = bool(global_trev) != bool(antiunitary[isym])
                 sk = rotate_q(group.rotations[isym], k_irr, at, bg)
                 if trev:
                     sk = -sk
@@ -438,10 +446,10 @@ def irreducible_representatives(
             continue
         reps.append(int(ik))
         k = kpts_full_cryst[ik]
-        for trev in [False, True] if time_reversal else [False]:
+        for global_trev in [False, True] if time_reversal else [False]:
             for isym in range(group.nsym):
                 sk = rotate_q(group.rotations[isym], k, at, bg)
-                if trev:
+                if bool(global_trev) != bool(group.time_reversal[isym]):
                     sk = -sk
                 seen.add(tuple(int(x) for x in np.rint(sk * ng).astype(int) % ng))
     return np.array(reps, dtype=int)

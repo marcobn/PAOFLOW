@@ -100,6 +100,45 @@ def test_full_grid_map_covers_the_grid_from_qe_representatives():
         full_grid_map(full[reps][:1], group, grid, at, bg_of(at))
 
 
+def magnetic_group_z(at):
+    """4/mm'm' (magnetization along z): the 16 cubic operations that keep the z axis; those that
+    reverse an axial vector along z, det(R) R_zz = -1, are combined with time reversal (as QE marks them)."""
+    rots, trev = [], []
+    for m in cubic_cartesian_ops():
+        if abs(m[2, 2]) != 1:
+            continue
+        rots.append(np.rint(np.linalg.inv(at.T) @ m @ at.T).astype(int))
+        trev.append(round(np.linalg.det(m)) * m[2, 2] == -1)
+    n = len(rots)
+    return SpaceGroup(
+        np.array(rots),
+        np.zeros((n, 3)),
+        np.zeros((n, 1), dtype=int),
+        np.array(trev),
+        tuple([''] * n),
+    )
+
+
+def test_full_grid_map_applies_the_antiunitary_operations_of_a_magnetic_group():
+    # noncollinear magnetic run: no global time reversal, the antiunitary operations map k -> -R k
+    at = np.eye(3)
+    group = magnetic_group_z(at)
+    assert group.nsym == 16 and group.time_reversal.sum() == 8
+    grid = (4, 4, 4)
+    ng = np.array(grid)
+    full = np.stack(np.meshgrid(*[np.arange(n) for n in ng], indexing='ij'), -1).reshape(-1, 3) / ng
+    reps = irreducible_representatives(full, group, grid, at, bg_of(at), time_reversal=False)
+    fmap = full_grid_map(full[reps], group, grid, at, bg_of(at), time_reversal=False)
+    assert fmap.nk == 64
+    assert np.array_equal(fmap.time_reversed, group.time_reversal[fmap.isym])
+    assert fmap.time_reversed.any()  # e.g. (2,1,0)/4 from (1,2,0)/4 needs a mirror, i.e. -C2 with T
+    for n in range(fmap.nk):
+        k = rotate_q(group.rotations[fmap.isym[n]], full[reps][fmap.source[n]], at, bg_of(at))
+        if fmap.time_reversed[n]:
+            k = -k
+        assert np.allclose(k + fmap.umklapp[n], fmap.kpts_cryst[n])
+
+
 def test_irreducible_representatives_are_first_of_their_star_in_grid_order():
     at = FCC_AT
     group = crystal_group(at)

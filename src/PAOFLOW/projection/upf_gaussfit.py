@@ -699,7 +699,97 @@ def read_upf(upf_version, root):
     return r, rab, labels, ls, wfcs
 
 
-def gaussian_fit(xml_file, threshold=0.5):
+def j_average_shells(root, labels, ls, wfcs, rab):
+    """Merge the two j-components of each spin-orbit split shell of a fully relativistic UPF.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        Root of the UPF (v2) file.
+    labels, ls : list
+        Shell labels and angular momenta of the ``PP_PSWFC`` entries, in file order.
+    wfcs : ndarray, shape (nwfc, nr)
+        The pseudo-orbitals :math:`\\chi(r) = r R(r)` in file order.
+    rab : ndarray, shape (nr,)
+        Radial integration weights of the UPF mesh.
+
+    Returns
+    -------
+    labels, ls, wfcs
+        One entry per shell. Two consecutive entries with the same label and :math:`l > 0`
+        (the :math:`j = l \\pm 1/2` pair of ``PP_SPIN_ORB``) become
+        :math:`\\chi = [(l + 1) \\chi_{l+1/2} + l \\chi_{l-1/2}] / (2l + 1)`, the weighting of the
+        :math:`2j + 1` degeneracies that pw.x uses to average a fully relativistic pseudopotential,
+        rescaled to the norm of the :math:`j = l + 1/2` component. A UPF without ``PP_SPIN_ORB``
+        is returned unchanged.
+
+    Notes
+    -----
+    The ACBN0 two-electron integrals take one radial function per shell (real harmonics times
+    a Gaussian contraction); without the average a fully relativistic pseudopotential gives two
+    Gaussian shells for every :math:`l > 0` valence shell.
+    """
+    spin_orb = root.find('PP_SPIN_ORB')
+    if spin_orb is None:
+        return labels, ls, wfcs
+    jchi = []
+    for i in range(len(labels)):
+        rel = spin_orb.find(f'PP_RELWFC.{i + 1}')
+        jchi.append(float(rel.attrib['jchi']) if rel is not None else None)
+    out_labels, out_ls, out_wfcs = [], [], []
+    i = 0
+    while i < len(labels):
+        l = ls[i]
+        pair = (
+            i + 1 < len(labels)
+            and l > 0
+            and ls[i + 1] == l
+            and labels[i + 1] == labels[i]
+            and jchi[i] is not None
+            and jchi[i + 1] is not None
+            and abs(jchi[i] - jchi[i + 1]) > 0.5
+        )
+        if not pair:
+            out_labels.append(labels[i])
+            out_ls.append(l)
+            out_wfcs.append(np.asarray(wfcs[i], dtype=float))
+            i += 1
+            continue
+        plus, minus = (i, i + 1) if jchi[i] > jchi[i + 1] else (i + 1, i)
+        w_plus, w_minus = np.asarray(wfcs[plus], dtype=float), np.asarray(wfcs[minus], dtype=float)
+        avg = ((l + 1) * w_plus + l * w_minus) / (2 * l + 1)
+        norm_plus = np.sum(rab * w_plus**2)
+        avg *= np.sqrt(norm_plus / np.sum(rab * avg**2))
+        print(f'INFO: j-averaged pswfc {labels[i]} l={l} (j = {l - 0.5}, {l + 0.5})')
+        out_labels.append(labels[i])
+        out_ls.append(l)
+        out_wfcs.append(avg)
+        i += 2
+    return out_labels, out_ls, np.array(out_wfcs)
+
+
+def gaussian_fit(xml_file, threshold=0.5, j_average=False):
+    """Fit contracted Gaussians to the pseudo-orbitals of a UPF file.
+
+    Parameters
+    ----------
+    xml_file : str
+        UPF (v1 or v2) file.
+    threshold : float
+        Residual tolerance of each fit (see :func:`fit`).
+    j_average : bool
+        For a fully relativistic UPF, fit one j-averaged radial function per spin-orbit split
+        shell (:func:`j_average_shells`) instead of one per j component. No effect on a scalar
+        relativistic UPF.
+
+    Returns
+    -------
+    atno : int
+    basis : list
+        Per shell, the Cartesian Gaussians of its real harmonics (:func:`build_basis_dict`).
+    labels : list of str
+        The shell labels, aligned with ``basis``.
+    """
     from xml.etree import ElementTree as ET
 
     atno = -1
@@ -721,6 +811,8 @@ def gaussian_fit(xml_file, threshold=0.5):
 
         ele, atno = read_atom_no_xml(upf_version, root)
         r, rab, labels, ls, wfcs = read_upf(upf_version, root)
+        if j_average:
+            labels, ls, wfcs = j_average_shells(root, labels, ls, wfcs, rab)
 
         failed = False
         coeffs, exponents = [], []

@@ -149,7 +149,11 @@ Fermi-level spin density on the grid, locates the missing exchange (Pd and Fe, 8
 - **Kernel.** It is the LSDA spin kernel whatever the functional of the DFT run. For a GGA run the comparison with a
   fixed-spin-moment calculation needs the same LDA (the QE references above use `input_dft = 'pz'`).
 - **Orbital moments.** The on-site route includes the orbital Zeeman term (`orbital=True`) but no orbital
-  polarization.
+  polarization. The orbital magnetization of the ordered state, atom-centred or full (modern theory), is
+  `orbital_magnetization(method='aca' | 'modern')` on a spin-orbit run ([magnetic-fields.md](magnetic-fields.md),
+  "Atom-centred and modern orbital magnetization"). For bcc Fe (FR PBE) it gives 0.064 μ_B (modern) and 0.051 μ_B
+  (on-site ⟨L⟩) against a spin moment of 2.32 μ_B, the scale of the orbital Zeeman term
+  (`validation/orbital_magnetization_Fe_2026-12-05`).
 
 ## Code map
 
