@@ -83,6 +83,10 @@ def test_discovery_of_the_silicon_reference():
         ('state.json', 'sscha_T300', 'sscha'),
         ('paoflow_outputs.json', '.', 'manifest'),
         ('arpes_iso_10K.npz', 'arpes/output', 'arpes_map'),
+        ('hamiltonian.dat', '.', 'hamiltonian'),
+        ('hamiltonian.dat_1', '.', 'hamiltonian'),
+        ('sparse_hamiltonian.npz', '.', 'hamiltonian_bonds'),
+        ('hamiltonian.npz', '.', 'hamiltonian_bonds'),
     ],
 )
 def test_file_kinds(name, folder, kind):

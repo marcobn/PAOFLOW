@@ -110,6 +110,20 @@ TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
         'chosen window in one file.',
         FERMI_SURFACE,
     ),
+    'hamiltonian': (
+        'Real-space PAO Hamiltonian in the Wannier90 hr.dat text layout: every matrix element '
+        'between two orbitals on every lattice vector of the k-grid, real and imaginary part in '
+        'eV, one file per spin channel. Energies are on the scale of the Hamiltonian of the run, '
+        'and the file names neither the cell nor the orbitals.',
+        (),
+    ),
+    'hamiltonian_bonds': (
+        'Real-space PAO Hamiltonian of the base cell as a list of bonds in NumPy format: orbital '
+        'pair, lattice vector, complex matrix element in eV, bond vector and length in bohr, with '
+        'the cell, the atomic positions, the label of each orbital and the truncation that was '
+        'applied.',
+        (),
+    ),
     'fermi_sheet': (
         'Energies of a single band on the k-grid in BXSF format, the input of pyskeaf.',
         FERMI_SURFACE,
@@ -353,6 +367,17 @@ TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
         'Landauer transmission of the conductor against energy, in units of the conductance '
         'quantum.',
         (qudt('ElectricalConductance'), LANDAUER),
+    ),
+    'surface_bands': (
+        'Surface spectral function from the surface Green function on an energy and k-path '
+        'map: one row per energy, one column per k-point. The two axes are in the companion '
+        'files of the term surface_bands_axis.',
+        (),
+    ),
+    'surface_bands_axis': (
+        'An axis of a surface spectral function map: the energies relative to the Fermi level '
+        'in eV, or the k-points of the path.',
+        (),
     ),
     'doscond': (
         'Density of states of the conductor region against energy.',

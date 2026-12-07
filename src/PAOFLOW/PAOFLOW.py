@@ -2117,29 +2117,49 @@ class PAOFLOW:
 
     @sparse_override
     def save_sparse_hamiltonian(
-        self, fname='sparse_hamiltonian.npz', hopping_threshold=None, bond_order=None, rcut=None
-    ):
-        """
-        Truncate 'HRs' to a bond list and save it as a sparse Hamiltonian archive.
+        self,
+        fname: str = 'sparse_hamiltonian.npz',
+        hopping_threshold: float | None = None,
+        bond_order: int | None = None,
+        rcut: float | None = None,
+    ) -> None:
+        """Save ``HRs`` as a sparse Hamiltonian archive, complete unless a truncation is given.
 
-        The archive (PAOFLOW.sparse.io) holds the surviving matrix elements as a
-        labelled bond list together with the geometry and run metadata needed to
-        restart from it, densely or with sparse=True. 'HRs' itself is left untouched, so
-        the run continues unchanged.
+        Parameters
+        ----------
+        fname : str, optional
+            File name of the archive; a relative name goes to the output directory.
+        hopping_threshold : float, optional
+            Drop the elements whose magnitude is at most this value (eV) in every spin channel.
+            Default: 0, every non-zero element is kept and the archive is exact. A positive
+            value breaks the crystal symmetry, so it cannot be combined with ``bond_order`` or
+            ``rcut``.
+        bond_order : int, optional
+            Keep the bonds up to this neighbour shell (1 = nearest neighbours).
+        rcut : float, optional
+            Bond-length cutoff in bohr; cannot be combined with ``bond_order``.
 
-        Must be called after 'pao_hamiltonian' and before 'interpolated_hamiltonian',
-        'pao_eigh' or any doubling: only the base-cell 'HRs' can be saved.
+        Returns
+        -------
+        None
+            Writes the archive (:mod:`PAOFLOW.sparse.io`): the kept matrix elements as a
+            labelled bond list with the geometry and run metadata needed to restart from it,
+            densely or with ``sparse=True``. ``HRs`` is left untouched, so the run continues
+            unchanged.
 
-        Arguments:
-            fname (str): File name of the archive (relative names go to outputdir)
-            hopping_threshold (float): Drop elements below this magnitude (eV) in every spin channel (default 1e-3)
-                Breaks symmetry, so it is mutually exclusive with bond_order and rcut
-            bond_order (int): Keep bonds up to this neighbour shell (1 = nearest neighbours)
-            rcut (float): Bond-length cutoff in Bohr; mutually exclusive with bond_order
+        Raises
+        ------
+        ValueError
+            If ``rcut`` is given with ``bond_order``, or a positive ``hopping_threshold`` with
+            either of them.
 
-        Returns:
-            None
+        Notes
+        -----
+        Call it after ``pao_hamiltonian`` and before ``interpolated_hamiltonian``, ``pao_eigh``
+        or any doubling: only the base-cell ``HRs`` can be saved.
 
+        Sparse: supported. In a ``sparse=True`` run the bond list was already truncated by
+        ``sparse_config`` and is saved as it is; the three truncation arguments are refused.
         """
         from .sparse.bridge import sparsify
         from .sparse.config import resolve_threshold
@@ -2151,7 +2171,13 @@ class PAOFLOW:
                 'save_sparse_hamiltonian: give either rcut (Bohr) or bond_order (shells), not both.'
             )
         # fail on every rank before the rank-0 conversion
-        threshold = resolve_threshold(hopping_threshold, rcut, bond_order, 'hopping_threshold')
+        # None means exact here (0), not the 1e-3 eV default of the sparse engine
+        threshold = resolve_threshold(
+            0.0 if hopping_threshold is None else hopping_threshold,
+            rcut,
+            bond_order,
+            'hopping_threshold',
+        )
 
         try:
             if self.rank == 0:

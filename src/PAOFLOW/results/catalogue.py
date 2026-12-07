@@ -307,6 +307,26 @@ KINDS: tuple[Kind, ...] = (
         priority=10,
     ),
     Kind(
+        'hamiltonian',
+        'PAO Hamiltonian H(R) (Wannier90 format)',
+        ELECTRONIC,
+        # write_Hamiltonian appends _<spin> to the name in a spin-polarised run
+        r'(?:.*_)?hamiltonian\.dat(?:_(?P<spin>\d+))?',
+        'text',
+        x=('Lattice vector', 'primitive vectors'),
+        y=('Matrix element', 'eV'),
+    ),
+    Kind(
+        'hamiltonian_bonds',
+        'PAO Hamiltonian as a bond list ({name})',
+        ELECTRONIC,
+        # shortcut: told by its name, an archive saved under another name is a plain `npz`
+        r'(?P<name>(?:.*_)?hamiltonian)\.npz',
+        'npz',
+        x=('Bond length', 'bohr'),
+        y=('Matrix element', 'eV'),
+    ),
+    Kind(
         'fermi_sheet',
         'Fermi-surface sheets (pyskeaf)',
         QO,
@@ -1041,4 +1061,4 @@ SKIPPED_FOLDERS = (
 )
 
 #: File names never listed.
-SKIPPED_FILES = r'(.*\.(py|pyc|in|out\.\d+|UPF|upf|xml|pkl|png|pdf|svg|jpg|sh|log|bak-\d+-\d+|md)|kpath_points\.txt|.*_band\.labels|k\.txt|wk\.txt|hamiltonian\.dat|pao_basis\.dat|.*\.bak-.*)'
+SKIPPED_FILES = r'(.*\.(py|pyc|in|out\.\d+|UPF|upf|xml|pkl|png|pdf|svg|jpg|sh|log|bak-\d+-\d+|md)|kpath_points\.txt|.*_band\.labels|k\.txt|wk\.txt|pao_basis\.dat|.*\.bak-.*)'
