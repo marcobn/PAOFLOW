@@ -382,6 +382,12 @@ def test_sheet_unit_follows_twoD(tmp_path):
     assert units == {'ahcEf_yz.dat': 'S/cm', 'ahcEf_xy.dat': 'e^2/hbar, sheet'}
 
 
+def _approx(expected: dict) -> dict:
+    """Floats compared with pytest.approx, other values exactly: pytest 9.2 rejects a dict
+    that holds lists."""
+    return {k: pytest.approx(v) if isinstance(v, float) else v for k, v in expected.items()}
+
+
 def test_dft_settings_of_the_save():
     """Cutoffs, threshold, smearing, k mesh (eV) and QE parallel layout and wall time, from the XML."""
     from PAOFLOW.utils.constants import AU
@@ -389,7 +395,7 @@ def test_dft_settings_of_the_save():
 
     xml = Path(__file__).parents[2] / 'data' / 'snte' / 'data-file-schema.xml'
     qe = dft_settings('data-file-schema.xml', xml.read_text())
-    assert qe == pytest.approx(
+    assert qe == _approx(
         {
             'ecutwfc_ev': 30.0 * AU,
             'ecutrho_ev': 300.0 * AU,
@@ -412,7 +418,7 @@ def test_dft_settings_of_the_save():
         '  <v name="usershift">      0.00000000       0.00000000       0.25000000 </v>\n'
         ' </generation>\n</kpoints>\n'
     )
-    assert dft_settings('vasprun.xml', vasprun) == pytest.approx(
+    assert dft_settings('vasprun.xml', vasprun) == _approx(
         {
             'ecutwfc_ev': 520.0,
             'conv_thr_ev': 1e-6,

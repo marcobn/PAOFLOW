@@ -218,6 +218,8 @@ Credits and licences of the linked vocabularies:
 | `z2_wcc` | Topology and Hall | Wannier charge centres against k2 on one k3 plane, the data behind the Z2 invariant. |  |
 | `mirror_chern` | Topology and Hall | Mirror Chern number of each mirror sector. |  |
 | `spin_susceptibility` | Electronic structure | Static spin susceptibility of the self-consistent spin model. |  |
+| `orbital_magnetization` | Electronic structure | Orbital magnetic moment per cell against the chemical potential: the total of the chosen method (itinerant Berry-phase part of the modern theory, atom-centred moment −μ_B ⟨L⟩ of the on-site blocks, or their sum) and its parts, x, y and z each. | [MagneticMoment](https://qudt.org/vocab/quantitykind/MagneticMoment) |
+| `orbital_magnetization_shells` | Electronic structure | Atom-centred orbital moment −μ_B ⟨L⟩ of each atom and shell against the chemical potential, x, y and z each. | [MagneticMoment](https://qudt.org/vocab/quantitykind/MagneticMoment) |
 | `z2` | Topology and Hall | The Z2 topological invariants of the occupied bands. |  |
 | `berry_phase` | Topology and Hall | Berry phase of the occupied bands along strings of k-points. |  |
 | `berry_bxsf` | Topology and Hall | Berry curvature (or its spin or orbital counterpart) on the full k-grid in BXSF format. | [subject](https://doi.org/10.29172/8abddf0b-ea8e-4c03-af96-883903427079) |

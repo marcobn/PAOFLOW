@@ -197,6 +197,17 @@ TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
         'over the occupied bands along the k-path.',
         BERRY,
     ),
+    'orbital_magnetization': (
+        'Orbital magnetic moment per cell against the chemical potential: the total of the '
+        'chosen method (itinerant Berry-phase part of the modern theory, atom-centred moment '
+        '−μ_B ⟨L⟩ of the on-site blocks, or their sum) and its parts, x, y and z each.',
+        (qudt('MagneticMoment'),),
+    ),
+    'orbital_magnetization_shells': (
+        'Atom-centred orbital moment −μ_B ⟨L⟩ of each atom and shell against the chemical '
+        'potential, x, y and z each.',
+        (qudt('MagneticMoment'),),
+    ),
     'kubo_optical': (
         'Kubo-Greenwood optical response of one observable and tensor component against photon '
         'energy.',
