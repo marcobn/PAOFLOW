@@ -64,6 +64,7 @@ PROFILES = {
 PYTHON = 'https://www.python.org/'
 SOFTWARE = 'https://github.com/marcobn/PAOFLOW#'  # + version: an absolute id (run-crate SHOULD)
 STATUS = 'http://schema.org/%sActionStatus'
+SECOND = 'https://qudt.org/vocab/unit/SEC'
 NO_RECORD = (
     'No run record (%s) in %s or below. Run paoflow-pack in the folder where you ran your '
     'PAOFLOW script.'
@@ -390,6 +391,29 @@ def _size(size: float) -> str:
     return ''
 
 
+def _duration(seconds: float) -> str:
+    """``'45 s'``, ``'2 min 19 s'`` or ``'3 h 05 min'``."""
+    seconds = round(seconds)
+    if seconds < 60:
+        return '%d s' % seconds
+    if seconds < 3600:
+        return '%d min %02d s' % divmod(seconds, 60)
+    return '%d h %02d min' % divmod(seconds // 60, 60)
+
+
+def _paoflow_seconds(run: dict) -> float | None:
+    """Wall time of the recorded steps of a run, s: the time between them is not counted."""
+    times = [call['seconds'] for call in run.get('calls', []) if 'seconds' in call]
+    return sum(times) if times else None
+
+
+def _ranks(record: dict) -> str:
+    """``'4 MPI ranks, 1 thread each'`` from a record's ``mpi_ranks`` and ``threads_per_rank``."""
+    ranks, threads = record.get('mpi_ranks'), record.get('threads_per_rank')
+    text = '%s MPI rank%s' % (ranks, '' if ranks == 1 else 's')
+    return text + (', %s thread%s each' % (threads, '' if threads == 1 else 's') if threads else '')
+
+
 def _setup_lines(inputs: dict | None, run: dict, heading: str) -> list[str]:
     """README lines of one material and its DFT calculation.
 
@@ -429,6 +453,14 @@ def _setup_lines(inputs: dict | None, run: dict, heading: str) -> list[str]:
         lines += ['- Pseudopotential of %s: %s' % (species['element'], species['pseudopotential'])]
     if 'nk1' in run:
         lines += ['- k grid: %s x %s x %s' % (run['nk1'], run['nk2'], run['nk3'])]
+    if 'wall_seconds' in inputs:
+        lines += [
+            '- Wall time: %s%s (the run that wrote the save; an earlier scf run is not included)'
+            % (
+                _duration(inputs['wall_seconds']),
+                ' on ' + _ranks(inputs) if inputs.get('mpi_ranks') else '',
+            )
+        ]
     if 'fermi_energy_dft_ev' in run:
         lines += [
             '- Fermi energy: %.6f eV (the output energies are relative to it)'
@@ -498,13 +530,8 @@ def readme_text(case: dict, content: dict) -> str:
         % tuple(environment.get(key) for key in ('python', 'numpy', 'scipy', 'mpi4py'))
     ]
     lines += [
-        '- Run on %s MPI rank(s), %s thread(s) each; %s; BLAS: %s'
-        % (
-            machine.get('mpi_ranks'),
-            machine.get('threads_per_rank'),
-            machine.get('cpu_model') or 'CPU not recorded',
-            machine.get('blas') or 'not recorded',
-        )
+        '- CPU: %s; BLAS: %s'
+        % (machine.get('cpu_model') or 'not recorded', machine.get('blas') or 'not recorded')
     ]
     if case.get('machine'):
         lines += ['- Machine: %s' % case['machine']]
@@ -518,6 +545,13 @@ def readme_text(case: dict, content: dict) -> str:
             % (n, call_text(call), '' if call.get('status') == 'ok' else '  **(failed)**')
             for n, call in enumerate(run.get('calls', []), 1)
         ]
+        seconds = _paoflow_seconds(run)
+        if seconds is not None:
+            lines += [
+                '',
+                'These steps took %s on %s.'
+                % (_duration(seconds), _ranks(run.get('infrastructure', {}))),
+            ]
         lines += ['']
     lines += [
         '## Files',
@@ -741,7 +775,23 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
             action['error'] = 'The run did not reach finish_execution().'
         if people:
             action['agent'] = people[0]
+        # resourceUsage: Workflow Run Crate term (w3id.org/ro/terms/workflow-run), already in @context
+        machine = run.get('infrastructure', {})
+        usage = [
+            ('wall-time', 'Wall time of the PAOFLOW steps', _paoflow_seconds(run), SECOND),
+            ('mpi-ranks', 'MPI ranks', machine.get('mpi_ranks'), None),
+            ('threads-per-rank', 'Threads per MPI rank', machine.get('threads_per_rank'), None),
+        ]
+        values = [
+            {'@id': '#run-%s-%s' % (run['run_id'], key), '@type': 'PropertyValue', 'name': name}
+            | ({'value': round(value, 3), 'unitCode': unit} if unit else {'value': value})
+            for key, name, value, unit in usage
+            if value is not None
+        ]
+        if values:
+            action['resourceUsage'] = [ref(value['@id']) for value in values]
         graph.append(action)
+        graph += values
         for script in scripts:
             files[script]['workflow'] = SOFTWARE + run['paoflow']
     graph.append(

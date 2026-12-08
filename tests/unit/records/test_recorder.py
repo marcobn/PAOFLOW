@@ -383,7 +383,7 @@ def test_sheet_unit_follows_twoD(tmp_path):
 
 
 def test_dft_settings_of_the_save():
-    """Cutoffs, threshold, smearing and k mesh, in eV, from the QE XML and a VASP vasprun."""
+    """Cutoffs, threshold, smearing, k mesh (eV) and QE parallel layout and wall time, from the XML."""
     from PAOFLOW.utils.constants import AU
     from PAOFLOW.records.recorder import dft_settings
 
@@ -398,6 +398,9 @@ def test_dft_settings_of_the_save():
             'smearing_width_ev': 5e-4 * AU,
             'kmesh': [15, 15, 1],
             'kmesh_offset': [0.0, 0.0, 0.0],
+            'mpi_ranks': 8,
+            'threads_per_rank': 1,
+            'wall_seconds': 139.0667879581451,
         }
     )
     vasprun = (

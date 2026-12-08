@@ -321,11 +321,14 @@ def dft_settings(name: str, text: str) -> dict[str, Any]:
         ``conv_thr_ev`` (QE ``conv_thr``, VASP ``EDIFF``), ``smearing_type`` (QE names:
         ``gaussian``, ``mp``, ``mv``, ``fd``), ``smearing_width_ev``, and for a generated mesh
         ``kmesh`` with ``kmesh_offset``, the shift of the mesh from Γ in units of the mesh step.
+        QE also states its parallel layout and duration: ``mpi_ranks``, ``threads_per_rank``
+        and ``wall_seconds`` (``<parallel_info>`` and the ``PWSCF`` total of ``<timing_info>``);
+        ``vasprun.xml`` has neither.
 
     Notes
     -----
-    They describe the run that wrote the save, usually the nscf run PAOFLOW reads: its k mesh
-    and its threshold, not those of the scf run before it.  QE writes energies in Hartree, VASP
+    They describe the run that wrote the save, usually the nscf run PAOFLOW reads: its k mesh,
+    its threshold and its wall time, not those of the scf run before it.  QE writes energies in Hartree, VASP
     in eV.  A VASP Monkhorst-Pack mesh is off Γ by half a step along an even subdivision
     (Monkhorst-Pack 1976), so
 
@@ -361,6 +364,12 @@ def dft_settings(name: str, text: str) -> dict[str, Any]:
             values = [int(value) for value in found.groups()]
             settings['kmesh'] = values[:3]
             settings['kmesh_offset'] = [value / 2 for value in values[3:]]
+        found = re.search(r'<parallel_info>\s*<nprocs>(\d+)<\S+\s*<nthreads>(\d+)<', text)
+        if found:
+            settings['mpi_ranks'], settings['threads_per_rank'] = map(int, found.groups())
+        wall = number(r'<timing_info>\s*<total[^>]*>\s*<cpu>[^<]*</cpu>\s*<wall>\s*([-+.\deE]+)')
+        if wall is not None:
+            settings['wall_seconds'] = wall
     elif name == 'vasprun.xml':
         for key, tag in (
             ('ecutwfc_ev', 'ENCUT'),

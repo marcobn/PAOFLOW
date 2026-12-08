@@ -97,6 +97,9 @@
      "description": "Shift of the k mesh from Gamma, in units of the mesh step.",
      "type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}
     },
+    "mpi_ranks": {"description": "MPI processes of the run that wrote the save (QE nprocs).", "type": "integer", "minimum": 1},
+    "threads_per_rank": {"description": "Threads per MPI process of that run (QE nthreads).", "type": "integer", "minimum": 1},
+    "wall_seconds": {"description": "Wall time of that run (QE timing_info, PWSCF total), s. An scf run before it is not included.", "type": "number", "minimum": 0},
     "files": {
      "description": "XML files and pseudopotentials of the save folder, relative to the working folder.",
      "type": "array", "items": {"$ref": "#/$defs/file"}

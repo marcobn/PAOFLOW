@@ -144,6 +144,7 @@ def test_pack_then_unpack_preserves_every_file(calculation, tmp_path, capsys):
     readme = (opened / 'README.md').read_text()
     assert 'Quantum ESPRESSO' in readme and '`bands`' in readme and 'wfc1.dat' in readme
     assert 'PAOFLOW.bands(' in readme and str(calculation) not in readme
+    assert 'These steps took' in readme and '- Wall time: ' in readme  # PAOFLOW and pw.x
 
 
 def test_nothing_names_the_machine_the_user_or_the_job(scheduler, calculation, tmp_path):
@@ -185,6 +186,9 @@ def test_crate_describes_the_run(calculation):
     assert action['instrument'] == {'@id': 'main.py'} and action['endTime'].endswith('+00:00')
     assert {'@id': 'output/bands_0.dat'} in action['result']
     assert {'@id': 'silicon.save/data-file-schema.xml'} in action['object']
+    usage = {by_id[ref['@id']]['name']: by_id[ref['@id']] for ref in action['resourceUsage']}
+    assert usage['MPI ranks']['value'] == 1 and usage['Threads per MPI rank']['value'] >= 1
+    assert usage['Wall time of the PAOFLOW steps']['unitCode'].endswith('/unit/SEC')
     bands = by_id['output/bands_0.dat']
     assert bands['about'] == {'@id': '#term-bands'} and len(bands['sha256']) == 64
     assert any('optimade' in link for link in by_id['#structure-cell_bohr']['sameAs'])

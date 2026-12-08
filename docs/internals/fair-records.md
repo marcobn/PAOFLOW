@@ -60,7 +60,7 @@ Version 2 only adds keys to version 1; Studio reads the keys generically.
 | `run_id` | UUID of the run |
 | `status` | `unfinished` until `finish_execution()` returns, then `finished`. A killed or crashed script leaves `unfinished` |
 | `started_utc`, `finished_utc` | UTC times (the local-time `started`, `finished` remain) |
-| `inputs` | DFT engine, its full version string, the functional, cell and positions (bohr), species with pseudopotential names, and size and sha256 of the XML files and pseudopotentials of the save folder. Since 2026-12-07 also the settings of the run that wrote the save, read from its XML (`dft_settings`): `ecutwfc_ev`, `ecutrho_ev`, `conv_thr_ev`, `smearing_type`, `smearing_width_ev`, `kmesh`, `kmesh_offset` (shift from Γ in mesh steps). They describe that run, usually the nscf run, not the scf run before it |
+| `inputs` | DFT engine, its full version string, the functional, cell and positions (bohr), species with pseudopotential names, and size and sha256 of the XML files and pseudopotentials of the save folder. Since 2026-12-07 also the settings of the run that wrote the save, read from its XML (`dft_settings`): `ecutwfc_ev`, `ecutrho_ev`, `conv_thr_ev`, `smearing_type`, `smearing_width_ev`, `kmesh`, `kmesh_offset` (shift from Γ in mesh steps). Since 2026-12-08, for QE, also its parallel layout and duration: `mpi_ranks`, `threads_per_rank` (`<parallel_info>`) and `wall_seconds` (`<timing_info>`, PWSCF total); `vasprun.xml` states neither. They describe that run, usually the nscf run, not the scf run before it |
 | `script` | Path and sha256 of the driver script |
 | `calls` | The method calls in order: name, resolved arguments (defaults included), seconds, peak memory of rank 0, `ok` or `failed` |
 | `replayable` | False when an argument could only be described (below) |
@@ -163,6 +163,7 @@ call):
 - Profiles: Process Run Crate 0.6 and Workflow Run Crate 0.6 on RO-Crate 1.3 (the versions
   current on 2026-11-20). One `CreateAction` per run with results; an unfinished run is a
   `FailedActionStatus`. Formal parameters are optional in the profile and not written.
+- Resources (2026-12-08): each `CreateAction` has `resourceUsage` (Workflow Run Crate term) pointing to `PropertyValue`s: wall time of the PAOFLOW steps (the sum of `calls[].seconds`, so time between steps is not counted; `unitCode` QUDT `SEC`), MPI ranks, threads per rank. Peak memory is left out while only rank 0 is measured. The README gives the same time under each run's steps, and the DFT wall time and layout in its *DFT calculation* section; the DFT run has no `CreateAction`.
 - The README of the folder itself is packed as `README.case.md`; the generated one is
   `README.md`.
 - Several workflows, one DOI (a paper): pack their parent folder. Each run has a workflow
