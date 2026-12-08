@@ -1135,6 +1135,10 @@ class DataController:
                         with open(join(attr['opath'], fname + '_' + str(ispin)), 'w') as f:
                             HRs_write(nk1, nk2, nk3, nawf, ispin, f)
 
+                from .writers.wannier90 import write_wannier90_companions
+
+                write_wannier90_companions(self, fname)
+
         except Exception as e:
             self.report_exception('Write Hamiltonian')
             if self.data_attributes['abort_on_exception']:

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -81,6 +79,12 @@ def test_discovery_of_the_silicon_reference():
         ('state.json', 'sscha_T300', 'sscha'),
         ('paoflow_outputs.json', '.', 'manifest'),
         ('arpes_iso_10K.npz', 'arpes/output', 'arpes_map'),
+        ('hamiltonian.dat', '.', 'hamiltonian'),
+        ('hamiltonian.dat_1', '.', 'hamiltonian'),
+        ('sparse_hamiltonian.npz', '.', 'hamiltonian_bonds'),
+        ('hamiltonian.npz', '.', 'hamiltonian_bonds'),
+        ('hamiltonian.win', '.', 'hamiltonian_win'),
+        ('z2pack_centres.xyz', '.', 'hamiltonian_centres'),
     ],
 )
 def test_file_kinds(name, folder, kind):
@@ -89,10 +93,18 @@ def test_file_kinds(name, folder, kind):
 
 
 @pytest.mark.parametrize(
-    'name', ['main.py', 'scf.in', 'kpath_points.txt', 'phonon_band.labels', 'x.png']
+    'name', ['scf.out', 'NOTES.md', 'kpath_points.txt', 'phonon_band.labels', 'x.png']
 )
 def test_skipped_files(name):
     assert match_file(name, '.') is None
+
+
+@pytest.mark.parametrize(
+    ('name', 'kind'),
+    [('main.py', 'script'), ('scf.in', 'dft_input'), ('INCAR', 'dft_input'), ('case.json', 'case')],
+)
+def test_inputs_pass_the_skip_list(name, kind):
+    assert match_file(name, '.')[0].name == kind
 
 
 def test_bands_loader_and_figure():
@@ -232,68 +244,15 @@ def test_report_is_self_contained(tmp_path):
     assert '<script src=' not in text and '<link' not in text
 
 
-def test_output_manifest(tmp_path):
-    from PAOFLOW.writers.output_manifest import MANIFEST, write_output_manifest
+def test_every_term_is_defined_and_documented():
+    """Each catalogue entry has a definition, and the docs page shows the current table."""
+    from PAOFLOW.results.catalogue import KINDS
+    from PAOFLOW.results.vocabulary import TERMS, vocabulary_markdown
 
-    out = tmp_path / 'output'
-    out.mkdir()
-    shutil.copy(SI / 'bands_0.dat', out / 'bands_0.dat')
-    attributes = {'opath': str(out), 'Efermi': np.float64(5.26), 'nspin': 1, 'savedir': 'si.save'}
-    write_output_manifest(attributes, start_time=0.0)
-    write_output_manifest(attributes, start_time=0.0)
-    manifest = json.loads((out / MANIFEST).read_text())
-    run = manifest['runs'][-1]
-    assert len(manifest['runs']) == 2 and run['fermi_energy_dft_ev'] == 5.26
-    assert run['files'] == [
-        {
-            'file': 'bands_0.dat',
-            'bytes': os.path.getsize(out / 'bands_0.dat'),
-            'kind': 'bands',
-            'category': 'Electronic structure',
-            'labels': {'spin': '0'},
-        }
-    ]
-    folder = ResultsFolder(str(out))
-    assert folder.load(folder.find('manifest')).table[0]['name'] == 'paoflow'
-
-
-def test_output_manifest_records_the_source_commit(monkeypatch, tmp_path):
-    """From a git checkout the manifest carries the commit and whether tracked files were modified;
-    an installed package (no checkout around it) records the version only."""
-    import subprocess
-
-    from PAOFLOW.writers import output_manifest
-
-    package = Path(output_manifest.__file__).resolve().parents[1]
-    revision = output_manifest.source_revision()
-    try:
-        top = subprocess.run(['git', '-C', str(package), 'rev-parse', '--show-toplevel'],
-                             capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
-        in_checkout = (Path(top) / 'src' / 'PAOFLOW').resolve() == package
-    except (OSError, subprocess.CalledProcessError):
-        in_checkout = False
-    if in_checkout:
-        assert len(revision['commit']) == 40 and isinstance(revision['modified'], bool)
-        out = tmp_path / 'output'
-        out.mkdir()
-        output_manifest.write_output_manifest({'opath': str(out)}, start_time=0.0)
-        run = json.loads((out / output_manifest.MANIFEST).read_text())['runs'][-1]
-        assert run['paoflow_commit'] == revision['commit']
-        assert run['paoflow_tree_modified'] == revision['modified']
-    else:
-        assert revision is None
-
-    def no_git(*args, **kwargs):
-        raise FileNotFoundError('git')
-
-    output_manifest.source_revision.cache_clear()
-    monkeypatch.setattr(output_manifest.subprocess, 'run', no_git)
-    try:
-        assert output_manifest.source_revision() is None
-        record = output_manifest.run_record({}, 0.0, str(tmp_path))
-        assert 'paoflow_commit' not in record and record['paoflow']
-    finally:
-        output_manifest.source_revision.cache_clear()
+    assert {kind.name for kind in KINDS} == set(TERMS)
+    assert all(definition.endswith('.') for definition, _ in TERMS.values())
+    page = Path(__file__).parents[3] / 'docs' / 'studio' / 'run-records.md'
+    assert vocabulary_markdown() in page.read_text(encoding='utf-8')
 
 
 def test_stacked_pdos():
@@ -512,3 +471,31 @@ def test_finite_bias_and_nernst_loaders(tmp_path):
     nernst = load(kinds['nernst'][0], str(tmp_path))
     assert [series.name for series in nernst.series] == ['300 K']
     assert np.allclose(nernst.series[0].y, energies)  # N_xyz, the first component
+
+
+def test_inputs_of_a_calculation_are_listed(tmp_path):
+    """Scripts, DFT inputs, README and case.json show under Inputs, whole and read-only; the
+    other files with these endings stay out, and an output folder points to the folder above."""
+    from PAOFLOW.results.discovery import discover
+    from PAOFLOW.results.loaders import load
+    from PAOFLOW.records.recorder import MANIFEST
+
+    (tmp_path / 'output').mkdir()
+    script = ''.join('x%d = %d\n' % (n, n) for n in range(600))  # longer than the text preview
+    (tmp_path / 'main.py').write_text(script)
+    (tmp_path / 'scf.in').write_text('&control\n/\n')
+    (tmp_path / 'README.md').write_text('# Si\n')
+    (tmp_path / 'case.json').write_text('{"title": "Si"}\n')
+    (tmp_path / 'NOTES.md').write_text('not an input')
+    (tmp_path / 'scf.out').write_text('a log')
+    run = {'run_id': 'a', 'paoflow': '4', 'status': 'finished', 'script': {'file': 'main.py'}}
+    (tmp_path / 'output' / MANIFEST).write_text(json.dumps({'manifest': 2, 'runs': [run]}))
+    inputs = {ref.files[0]: ref for ref in discover(str(tmp_path)) if ref.category == 'Inputs'}
+    assert set(inputs) == {'main.py', 'scf.in', 'README.md', 'case.json'}
+    assert load(inputs['main.py'], str(tmp_path), {}).text == script.rstrip('\n')
+    record = [ref for ref in discover(str(tmp_path / 'output')) if ref.kind == 'manifest'][0]
+    assert (
+        'open the folder the script ran in' in load(record, str(tmp_path / 'output'), {}).notes[0]
+    )
+    record = [ref for ref in discover(str(tmp_path)) if ref.kind == 'manifest'][0]
+    assert not load(record, str(tmp_path), {}).notes

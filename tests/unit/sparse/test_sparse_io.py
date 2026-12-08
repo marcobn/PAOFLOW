@@ -199,6 +199,18 @@ def _restart_driver(tmp_path, name):
     return PAOFLOW(workpath=str(tmp_path), outputdir=name, restart=True, smearing='gauss')
 
 
+def test_dense_save_is_exact_by_default(dc, tmp_path):
+    """Without a truncation argument the archive gives back every element of HRs."""
+    saver = _restart_driver(tmp_path, 'save')
+    saver.data_controller.data_arrays = dc.data_arrays
+    saver.data_controller.data_attributes = dc.data_attributes
+    saver.save_sparse_hamiltonian('exact.npz')
+
+    loader = _restart_driver(tmp_path, 'load')
+    loader.load_sparse_hamiltonian(str(tmp_path / 'exact.npz'))
+    np.testing.assert_array_equal(loader.data_controller.data_arrays['HRs'], dc.data_arrays['HRs'])
+
+
 def test_dense_save_then_dense_restart(dc, tmp_path):
     """Dense driver -> archive -> dense driver, with the saving run unchanged."""
     saver = _restart_driver(tmp_path, 'save')

@@ -18,6 +18,7 @@ PHOTON = ('Photon energy', 'eV')
 TEMPERATURE = ('Temperature', 'K')
 
 RUN = 'Run information'
+INPUTS = 'Inputs'
 ELECTRONIC = 'Electronic structure'
 TRANSPORT = 'Boltzmann transport'
 HALL = 'Topology and Hall'
@@ -33,6 +34,7 @@ OTHER = 'Other files'
 
 CATEGORY_ORDER = (
     RUN,
+    INPUTS,
     ELECTRONIC,
     TRANSPORT,
     HALL,
@@ -200,6 +202,19 @@ KINDS: tuple[Kind, ...] = (
         'manifest',
         priority=1,
     ),
+    # ---------------------------------------------------------------- inputs (read-only text)
+    # Matched before SKIPPED_FILES, which keeps the other .py, .in and .md files out of the tree.
+    Kind('script', '{name}', INPUTS, r'(?P<name>.+\.py)', 'text', priority=1),
+    Kind(
+        'dft_input',
+        '{name}',
+        INPUTS,
+        r'(?P<name>.+\.in|INCAR|KPOINTS|POSCAR)',
+        'text',
+        priority=1,
+    ),
+    Kind('readme', '{name}', INPUTS, r'(?P<name>README(?:\.case)?\.md)', 'text', priority=1),
+    Kind('case', 'Case description ({name})', INPUTS, r'(?P<name>case\.json)', 'text', priority=1),
     # ---------------------------------------------------------------- electronic structure
     Kind(
         'berry_bands',
@@ -290,6 +305,40 @@ KINDS: tuple[Kind, ...] = (
         r'FermiSurf_(?P<spin>\d+)\.bxsf',
         'volume',
         priority=10,
+    ),
+    Kind(
+        'hamiltonian',
+        'PAO Hamiltonian H(R) (Wannier90 format)',
+        ELECTRONIC,
+        # write_Hamiltonian appends _<spin> to the name in a spin-polarised run
+        r'(?:.*_)?hamiltonian\.dat(?:_(?P<spin>\d+))?',
+        'text',
+        x=('Lattice vector', 'primitive vectors'),
+        y=('Matrix element', 'eV'),
+    ),
+    Kind(
+        'hamiltonian_bonds',
+        'PAO Hamiltonian as a bond list ({name})',
+        ELECTRONIC,
+        # shortcut: told by its name, an archive saved under another name is a plain `npz`
+        r'(?P<name>(?:.*_)?hamiltonian)\.npz',
+        'npz',
+        x=('Bond length', 'bohr'),
+        y=('Matrix element', 'eV'),
+    ),
+    Kind(
+        'hamiltonian_win',
+        'Cell, atoms and orbitals of the PAO Hamiltonian (Wannier90 {name}.win)',
+        ELECTRONIC,
+        r'(?P<name>.+)\.win',
+        'text',
+    ),
+    Kind(
+        'hamiltonian_centres',
+        'Orbital centres of the PAO Hamiltonian (Wannier90 {name}_centres.xyz)',
+        ELECTRONIC,
+        r'(?P<name>.+)_centres\.xyz',
+        'text',
     ),
     Kind(
         'fermi_sheet',
@@ -1026,4 +1075,4 @@ SKIPPED_FOLDERS = (
 )
 
 #: File names never listed.
-SKIPPED_FILES = r'(.*\.(py|pyc|in|out\.\d+|UPF|upf|xml|pkl|png|pdf|svg|jpg|sh|log|bak-\d+-\d+|md)|kpath_points\.txt|.*_band\.labels|k\.txt|wk\.txt|hamiltonian\.dat|pao_basis\.dat|.*\.bak-.*)'
+SKIPPED_FILES = r'(.*\.(py|pyc|in|out\.\d+|UPF|upf|xml|pkl|png|pdf|svg|jpg|sh|log|bak-\d+-\d+|md)|kpath_points\.txt|.*_band\.labels|k\.txt|wk\.txt|pao_basis\.dat|.*\.bak-.*)'
