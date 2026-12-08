@@ -403,6 +403,15 @@ def slab_emissivity(
         )
     for path in write_emissivity_outputs(emissivity, outdir):
         print('  wrote %s' % path)
+    record_function_call(
+        outdir,
+        'elphon.slab_emissivity',
+        {
+            'thickness_um': thickness_um,
+            'angles_deg': list(angles_deg),
+            'direct_scissor': direct_scissor,
+        },
+    )
     return emissivity
 
 

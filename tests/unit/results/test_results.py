@@ -357,6 +357,88 @@ def test_plain_function_steps_share_one_entry(tmp_path):
     assert len(run['files'][0]['sha256']) == 64
 
 
+# Workflow layers outside the orchestrators: one function per property, called by the drivers.
+WORKFLOW_FOLDERS = ('elphon/workflows', 'models/electron_phonon')
+# Public functions there that write files and reach no record_function_call, with the reason.
+# A new name belongs here only when its files are not results.
+UNRECORDED = {
+    'quadrupole_inputs': 'writes ph.x inputs and a run script, not results',
+    'write_supercell_displacements': 'writes pw.x inputs, not results',
+    'write_fd_run_script': 'writes a shell script',
+    'write_zg_run_script': 'writes a shell script',
+    'plot_thermal_spectral_function': 'a figure of recorded data',
+    'plot_thermal_summary': 'a figure of recorded data',
+    # gaps, to close: each needs its record_function_call (and catalogue terms where missing)
+    'quadrupoles': 'GAP: quadrupole.fmt has no catalogue term yet',
+    'band_structure': 'GAP: model workflow, not recorded',
+    'phonon_dispersion': 'GAP: model workflow, not recorded',
+    'superconductivity': 'GAP: model workflow, not recorded',
+    'self_energy': 'GAP: model workflow, not recorded',
+    'mobility': 'GAP: model workflow, not recorded',
+    'phonon_assisted_absorption': 'GAP: model workflow, not recorded',
+}
+_WRITE_CALLS = {'savetxt', 'save', 'savez', 'savez_compressed', 'dump', 'savefig', 'to_csv'}
+_WRITE_CALLS |= {'write_text', 'write_bytes', 'copy', 'copy2', 'copyfile'}
+
+
+def _unrecorded_writers(folder: Path) -> set[str]:
+    """Public functions of the modules of ``folder`` that write a file, directly or through a
+    function of the same folder, and reach no ``record_function_call`` (read from the source)."""
+    import ast
+
+    def name(call):
+        return call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id
+
+    def writes(call):
+        if not isinstance(call.func, (ast.Attribute, ast.Name)):
+            return False
+        if name(call) == 'open':
+            mode = call.args[1] if len(call.args) > 1 else None
+            mode = next((k.value for k in call.keywords if k.arg == 'mode'), mode)
+            return isinstance(mode, ast.Constant) and bool(set(str(mode.value)) & set('wax'))
+        return name(call) in _WRITE_CALLS or name(call).startswith('write_')
+
+    calls, writers = {}, set()
+    for module in folder.glob('*.py'):
+        for function in ast.parse(module.read_text()).body:
+            if isinstance(function, ast.FunctionDef):
+                found = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+                calls[function.name] = {
+                    name(c) for c in found if isinstance(c.func, (ast.Attribute, ast.Name))
+                }
+                if any(writes(call) for call in found):
+                    writers.add(function.name)
+
+    def reaching(names):  # the functions that call one of ``names``, through any chain
+        while True:
+            more = {function for function, called in calls.items() if called & names} - names
+            if not more:
+                return names
+            names = names | more
+
+    unrecorded = (writers | reaching(writers)) - reaching({'record_function_call'})
+    return {function for function in unrecorded if not function.startswith('_')}
+
+
+def test_workflow_functions_that_write_files_are_recorded(tmp_path):
+    """A workflow function outside the orchestrators that writes files calls
+    ``record_function_call``; the exceptions are named in ``UNRECORDED`` with their reason."""
+    import PAOFLOW
+
+    source = Path(PAOFLOW.__file__).parent
+    found = set().union(*(_unrecorded_writers(source / folder) for folder in WORKFLOW_FOLDERS))
+    assert found - set(UNRECORDED) == set(), 'add record_function_call (fair-records skill)'
+    assert set(UNRECORDED) - found == set(), 'recorded now: remove from UNRECORDED'
+    # the check itself: a writer without the call is found, one with the call is not
+    (tmp_path / 'module.py').write_text(
+        'def silent(path):\n    _table(path)\n'
+        'def recorded(path):\n    _table(path)\n    record_function_call(path, "step")\n'
+        'def _table(path):\n    np.savetxt(path, [0.0])\n'
+        'def reads(path):\n    return open(path).read()\n'
+    )
+    assert _unrecorded_writers(tmp_path) == {'silent'}
+
+
 def test_run_record_follows_the_run(tmp_path, monkeypatch):
     """The record is rewritten after each call of the script: unfinished until
     ``finish_execution``, one entry per run, with the inputs, the calls and no absolute path."""

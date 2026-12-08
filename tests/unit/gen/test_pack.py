@@ -52,6 +52,47 @@ def calculation(tmp_path, monkeypatch):
     return work
 
 
+# What names a machine, a person or a job, as a run under a scheduler sees it.
+IDENTIFYING = {
+    'HOSTNAME': 'zq-host-zq',
+    'USER': 'zq-user-zq',
+    'LOGNAME': 'zq-user-zq',
+    'SLURM_JOB_ID': '9876501234',
+    'SLURM_JOB_NAME': 'zq-jobname-zq',
+    'SLURM_JOB_PARTITION': 'zq-partition-zq',
+    'SLURM_CLUSTER_NAME': 'zq-cluster-zq',
+    'SLURM_SUBMIT_HOST': 'zq-login-zq',
+    'SLURM_JOB_NODELIST': 'zq-node[01-02]',
+    'SLURM_JOB_ACCOUNT': 'zq-account-zq',
+    'SLURM_NTASKS': '4',  # read by the record (cores): the scheduler branch runs
+    'PBS_JOBID': '5550123987.zq-server-zq',
+    'PBS_JOBNAME': 'zq-pbsname-zq',
+    'PBS_QUEUE': 'zq-queue-zq',
+    'PBS_O_HOST': 'zq-pbshost-zq',
+}
+
+
+@pytest.fixture
+def scheduler(monkeypatch):
+    """The environment of a scheduler job, and a host name, all with values to search for."""
+    import platform
+    import socket
+
+    for name, value in IDENTIFYING.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(socket, 'gethostname', lambda: IDENTIFYING['HOSTNAME'])
+    monkeypatch.setattr(platform, 'node', lambda: IDENTIFYING['HOSTNAME'])
+    # the record reads the machine once per process: read it again here, and again afterwards
+    from PAOFLOW.writers import output_manifest
+
+    cached = (output_manifest.environment, output_manifest.infrastructure)
+    for function in cached:
+        function.cache_clear()
+    yield
+    for function in cached:
+        function.cache_clear()
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -103,6 +144,24 @@ def test_pack_then_unpack_preserves_every_file(calculation, tmp_path, capsys):
     readme = (opened / 'README.md').read_text()
     assert 'Quantum ESPRESSO' in readme and '`bands`' in readme and 'wfc1.dat' in readme
     assert 'PAOFLOW.bands(' in readme and str(calculation) not in readme
+
+
+def test_nothing_names_the_machine_the_user_or_the_job(scheduler, calculation, tmp_path):
+    """The record and every file of the package hold no host, user, partition, cluster or job
+    name, no job ID and no absolute path, for a run made under a scheduler."""
+    record = calculation / 'output' / 'paoflow_outputs.json'
+    assert json.loads(record.read_text())['runs'][-1]['infrastructure']['cores'] == 4
+    package = pack(calculation, tmp_path / 'package.zip')['path']
+    forbidden = {value for name, value in IDENTIFYING.items() if name != 'SLURM_NTASKS'}
+    forbidden |= {part for value in forbidden for part in value.split('.')}
+    forbidden |= {str(tmp_path), str(Path.home())}
+    with zipfile.ZipFile(package) as archive:
+        texts = {name: archive.read(name) for name in archive.namelist()}
+    texts['run record'] = record.read_bytes()
+    leaks = {
+        (name, word) for name, text in texts.items() for word in forbidden if word.encode() in text
+    }
+    assert leaks == set()
 
 
 def test_crate_describes_the_run(calculation):
