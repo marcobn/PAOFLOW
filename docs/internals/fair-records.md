@@ -165,6 +165,15 @@ call):
   `FailedActionStatus`. Formal parameters are optional in the profile and not written.
 - The README of the folder itself is packed as `README.case.md`; the generated one is
   `README.md`.
+- Several workflows, one DOI (a paper): pack their parent folder. Each run has a workflow
+  folder, the folder of its driver script (of its record when the script is not found). With
+  two or more, the crate adds one `Dataset` per folder (`@id` `<folder>/`, its files in
+  `hasPart`, its runs in `mentions`, name and summary from its own `case.json` when it has one,
+  the folder name and a generated summary otherwise); the root `hasPart` keeps every file as
+  well. The README writes one *Material and DFT calculation* section per distinct setup (inputs,
+  k grid, Fermi energy) with the folders that used it. One folder gives the same package as
+  before. Symlinked folders are not followed: the workflows must be real folders below the
+  parent; a DFT save they share can sit once in the parent.
 - Neither command contains network code.
 
 ## Studio
@@ -180,6 +189,7 @@ sharing" button that calls the code of `paoflow-pack`. The record never depends 
 | Records for the electron-phonon writers and the `pyskeaf` command line (`record_function_call`, one explicit call each) | Done |
 | Library tight-binding runs (`models/_paoflow_runner.py`) | Covered by the recorder; they stay `unfinished` because they return the object without `finish_execution()`. Known limit, kept: the caller owns the object and may go on with it |
 | DFT numerical settings, parent links, reserved DOI in the package, Zenodo mapping | Done (2026-12-07) |
+| Several workflow folders in one package (one `Dataset` per folder, materials per folder) | Done (2026-12-08) |
 | JSON Schema (`writers/run_record.schema.json`), definitions and shared-term links (`results/vocabulary.py`), user page (`docs/studio/run-records.md`) | Done |
 | Units that are empty in the catalogue | Not a catalogue matter: most are dimensionless (ε, n, k, reflectivity, emissivity, α²F, transmission) or a point index (k path); the frequency axis of the phonon and IR/Raman files takes the `units` argument of the call that wrote the file (`run_record`). With `twoD=True` the conductivities become sheet values: `run_record` applies `sheet_unit` (S/cm to e²/ħ), as the file headers do; the Rashba–Edelstein `twoD` only rescales by `lt/st` and keeps its unit. Done |
 | Versions and hashes of the phonon and electron-phonon inputs (ph.x, phonopy, EPW) | Done (`stamp_inputs`); `phonon_dispersion` and the writers that carry the saves pass them |

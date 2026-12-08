@@ -90,6 +90,11 @@ Good to know:
   does not allow it).
 - Only files PAOFLOW knows are packed: job logs and anything else in the folder stay out.
 - When a script ran several times, each file is described by the last run that wrote it.
+- Several workflows behind one paper, one DOI: put their folders (real folders, not links)
+  in one parent folder and run `paoflow-pack` there. The package lists each folder as a part of
+  its own, named by the folder's `case.json` title when it has one, and the README gives each
+  material and DFT setup with the folders that used it. A DFT save they all use can sit once in
+  the parent folder.
 - For scripts and batch jobs: `paoflow-pack --no-questions --title "..." --author "Name ORCID, Affiliation" --doi 10.5281/zenodo.<n>`.
 - The DOI question is not in the Studio dialog yet: give it once on the command line, and
   `case.json` keeps it for the button.

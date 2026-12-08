@@ -164,10 +164,13 @@ def collect(root: Path) -> dict[str, Any]:
         ``files``: ``{relative path: entry}`` with ``sha256``, ``bytes``, ``role`` (``output``,
         ``input``, ``script``, ``record`` or ``other``) and, for an output, the ``kind`` and
         ``axes`` of the record and the ``run`` that describes it (the last run that wrote it);
-        ``runs``: the run entries in the order they started, each with its ``folder``;
+        ``runs``: the run entries in the order they started, each with the ``folder`` of its
+        record and its ``workdir`` (the folder of its driver script relative to ``root``, the
+        folder of the record when the script is not found; ``.`` for ``root`` itself);
         ``left_out``: files named but not packed (wavefunctions, ``POTCAR``), with checksum;
         ``missing``: input files and scripts the records name that are not in the folder;
-        ``changed``: files whose content differs from the checksum of their record.
+        ``changed``: files whose content differs from the checksum of their record;
+        ``root``: the resolved folder.
 
     Raises
     ------
@@ -235,6 +238,8 @@ def collect(root: Path) -> dict[str, Any]:
         run['results'] = [
             name for name in run['results'] if files[name].get('run') == run['run_id']
         ]
+        place = PurePosixPath(run['scripts'][0]).parent if run['scripts'] else None
+        run['workdir'] = (place or PurePosixPath(run['folder'].relative_to(root))).as_posix()
     for path in _walk(root):
         relative = path.relative_to(root).as_posix()
         if relative not in files and any(fnmatch.fnmatch(path.name, p) for p in EXTRA_FILES):
@@ -247,6 +252,7 @@ def collect(root: Path) -> dict[str, Any]:
     for relative, entry in left_out.items():
         entry['sha256'] = sha256_file(str(root / relative))
     return {
+        'root': root,
         'files': files,
         'runs': runs,
         'left_out': left_out,
@@ -261,6 +267,70 @@ def _material(runs: list[dict]) -> dict | None:
         if run.get('inputs'):
             return run['inputs']
     return None
+
+
+def _setups(runs: list[dict]) -> list[tuple[dict, dict, list[str]]]:
+    """The distinct material and DFT settings of the runs that have a DFT calculation behind them.
+
+    Parameters
+    ----------
+    runs : list of dict
+        Run entries of :func:`collect`.
+
+    Returns
+    -------
+    list of (dict, dict, list of str)
+        Per setup, in the order of its last run: its ``inputs``, that last run (its k grid and
+        Fermi energy go with the setup) and the ``workdir`` of every run that used it.
+    """
+    setups: dict[str, tuple[dict, dict, list[str]]] = {}
+    for run in runs:
+        if not run.get('inputs'):
+            continue
+        grid = [run.get(key) for key in ('nk1', 'nk2', 'nk3', 'fermi_energy_dft_ev')]
+        key = json.dumps([run['inputs'], grid], sort_keys=True, default=str)
+        folders = setups.pop(key, (None, None, []))[2]  # popped: the dict keeps last-run order
+        if run['workdir'] not in folders:
+            folders = folders + [run['workdir']]
+        setups[key] = (run['inputs'], run, folders)
+    return list(setups.values())
+
+
+def _summary(runs: list[dict], files: dict) -> str:
+    """``<formulas>: <kinds of output>.``, the summary a new ``case.json`` gets."""
+    names = [formula(inputs['atoms']) for inputs, _, _ in _setups(runs) if inputs.get('atoms')]
+    kinds = sorted({e['kind'] for e in files.values() if e.get('kind')})
+    return '%s: %s.' % (
+        ', '.join(dict.fromkeys(names)) or 'Model',
+        ', '.join(kinds) or 'PAOFLOW calculation',
+    )
+
+
+def _workflow_folders(runs: list[dict], files: dict) -> dict[str, list[str]]:
+    """The files of each workflow folder, when the package holds more than one.
+
+    Parameters
+    ----------
+    runs : list of dict
+        Run entries of :func:`collect`.
+    files : dict
+        ``files`` of :func:`collect`.
+
+    Returns
+    -------
+    dict
+        ``{workdir: [file names below it]}``, each file in the deepest folder that holds it;
+        empty when all runs share one folder (a single calculation, the common case).
+    """
+    folders = sorted({run['workdir'] for run in runs})
+    if len(folders) < 2:
+        return {}
+    groups: dict[str, list[str]] = {folder: [] for folder in folders if folder != '.'}
+    for name in sorted(files):
+        holders = [folder for folder in groups if name.startswith(folder + '/')]
+        if holders:
+            groups[max(holders, key=len)].append(name)
+    return groups
 
 
 def update_case(root: Path, content: dict, answers: dict[str, Any]) -> dict[str, Any]:
@@ -287,9 +357,6 @@ def update_case(root: Path, content: dict, answers: dict[str, Any]) -> dict[str,
     if path.is_file():
         case = json.loads(path.read_text(encoding='utf-8'))
     else:
-        inputs = _material(content['runs'])
-        kinds = sorted({e['kind'] for e in content['files'].values() if e.get('kind')})
-        material = formula(inputs['atoms']) if inputs and inputs.get('atoms') else 'Model'
         steps, seen = [], set()
         for run in content['runs']:
             for script in run.get('scripts', []):
@@ -306,7 +373,7 @@ def update_case(root: Path, content: dict, answers: dict[str, Any]) -> dict[str,
                     )
         case = {
             'title': root.name,
-            'summary': '%s: %s.' % (material, ', '.join(kinds) or 'PAOFLOW calculation'),
+            'summary': _summary(content['runs'], content['files']),
             'workflow': SCRIPTS,
             'steps': steps,
         }
@@ -323,6 +390,53 @@ def _size(size: float) -> str:
     return ''
 
 
+def _setup_lines(inputs: dict | None, run: dict, heading: str) -> list[str]:
+    """README lines of one material and its DFT calculation.
+
+    Parameters
+    ----------
+    inputs : dict or None
+        ``inputs`` of a run record (None: a model Hamiltonian).
+    run : dict
+        The run whose k grid and Fermi energy are shown.
+    heading : str
+        Markdown heading marks of the two sections (``##`` or ``###``).
+
+    Returns
+    -------
+    list of str
+    """
+    lines = ['', '%s Material' % heading, '']
+    if inputs is None:
+        return lines + ['A model Hamiltonian: no DFT calculation behind it.']
+    if inputs.get('atoms'):
+        lines += [
+            '- Formula of the cell: %s (%d atoms)'
+            % (formula(inputs['atoms']), len(inputs['atoms']))
+        ]
+    lines += ['- Lattice vectors (bohr):', '']
+    lines += ['      % .6f  % .6f  % .6f' % tuple(vector) for vector in inputs['cell_bohr']]
+    if inputs.get('positions_bohr'):
+        lines += ['', '- Atomic positions (bohr):', '']
+        lines += [
+            '      %-3s % .6f  % .6f  % .6f' % (atom, *position)
+            for atom, position in zip(inputs['atoms'], inputs['positions_bohr'])
+        ]
+    lines += ['', '%s DFT calculation' % heading, '']
+    lines += ['- Code: %s %s' % (inputs['engine'], inputs.get('version', '(version not recorded)'))]
+    lines += ['- Exchange-correlation functional: %s' % inputs.get('functional', 'not recorded')]
+    for species in inputs.get('species', []):
+        lines += ['- Pseudopotential of %s: %s' % (species['element'], species['pseudopotential'])]
+    if 'nk1' in run:
+        lines += ['- k grid: %s x %s x %s' % (run['nk1'], run['nk2'], run['nk3'])]
+    if 'fermi_energy_dft_ev' in run:
+        lines += [
+            '- Fermi energy: %.6f eV (the output energies are relative to it)'
+            % run['fermi_energy_dft_ev']
+        ]
+    return lines
+
+
 def readme_text(case: dict, content: dict) -> str:
     """The ``README.md`` of the package: the calculation for a person to read.
 
@@ -336,8 +450,9 @@ def readme_text(case: dict, content: dict) -> str:
     Returns
     -------
     str
-        Markdown: material and structure, DFT settings, PAOFLOW version, the steps in order, a
-        table of every file with its quantity and units, and what is not included.
+        Markdown: material and structure, DFT settings (one section per distinct setup, with the
+        folders that used it), PAOFLOW version, the steps in order, a table of every file with
+        its quantity and units, and what is not included.
     """
     from ..results.vocabulary import TERMS
 
@@ -355,43 +470,17 @@ def readme_text(case: dict, content: dict) -> str:
     if case.get('doi'):
         lines += ['- DOI: [%s](https://doi.org/%s)' % (case['doi'], case['doi'])]
     lines += ['- Packaged on %s with PAOFLOW %s' % (time.strftime('%Y-%m-%d'), last['paoflow'])]
-    inputs = _material(content['runs'])
-    lines += ['', '## Material', '']
-    if inputs is None:
-        lines += ['A model Hamiltonian: no DFT calculation behind it.']
-    else:
-        if inputs.get('atoms'):
-            lines += [
-                '- Formula of the cell: %s (%d atoms)'
-                % (formula(inputs['atoms']), len(inputs['atoms']))
-            ]
-        lines += ['- Lattice vectors (bohr):', '']
-        lines += ['      % .6f  % .6f  % .6f' % tuple(vector) for vector in inputs['cell_bohr']]
-        if inputs.get('positions_bohr'):
-            lines += ['', '- Atomic positions (bohr):', '']
-            lines += [
-                '      %-3s % .6f  % .6f  % .6f' % (atom, *position)
-                for atom, position in zip(inputs['atoms'], inputs['positions_bohr'])
-            ]
-        lines += ['', '## DFT calculation', '']
-        lines += [
-            '- Code: %s %s' % (inputs['engine'], inputs.get('version', '(version not recorded)'))
-        ]
-        lines += [
-            '- Exchange-correlation functional: %s' % inputs.get('functional', 'not recorded')
-        ]
-        for species in inputs.get('species', []):
-            lines += [
-                '- Pseudopotential of %s: %s' % (species['element'], species['pseudopotential'])
-            ]
-        if 'nk1' in last:
-            lines += ['- k grid: %s x %s x %s' % (last['nk1'], last['nk2'], last['nk3'])]
-        if 'fermi_energy_dft_ev' in last:
-            lines += [
-                '- Fermi energy: %.6f eV (the output energies are relative to it)'
-                % last['fermi_energy_dft_ev']
-            ]
+    setups = _setups(content['runs'])
+    if len(setups) < 2:
+        lines += _setup_lines(_material(content['runs']), last, '##')
+    else:  # several materials or DFT settings: each with the folders that used it
+        for inputs, run, folders in setups:
+            where = ', '.join('`%s/`' % f if f != '.' else 'the top folder' for f in folders)
+            lines += ['', '## Material and DFT calculation of %s' % where]
+            lines += _setup_lines(inputs, run, '###')
     versions = {k: v for run in content['runs'] for k, v in run.get('input_versions', {}).items()}
+    if versions and len(setups) > 1:
+        lines += ['', '## Versions of the input files', '']
     lines += ['- %s version: %s' % item for item in sorted(versions.items())]
     environment, machine = last.get('environment', {}), last.get('infrastructure', {})
     commit = last.get('paoflow_commit')
@@ -492,8 +581,10 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
         An RO-Crate 1.3 graph: a Workflow Run Crate (profile 0.6) when a run has its driver
         script in the package, a Process Run Crate otherwise.  One ``CreateAction`` per run with
         results, every file with ``sha256`` and ``contentSize``, each PAOFLOW term as a
-        ``DefinedTerm`` with ``sameAs`` links to the shared vocabularies.  The method calls stay
-        in the run records.
+        ``DefinedTerm`` with ``sameAs`` links to the shared vocabularies.  When the runs come
+        from several workflow folders (a parent folder packed for one DOI), one ``Dataset`` per
+        folder, named by its ``case.json`` or the folder, with its files and runs.  The method
+        calls stay in the run records.
     """
     from ..results.vocabulary import STRUCTURE, TERMS
 
@@ -562,6 +653,23 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
         root['keywords'] = list(case['tags'])  # one Zenodo subject per keyword
     if workflows:
         root['mainEntity'] = ref(file_id(workflows[-1]))
+    for folder, names in _workflow_folders(runs, files).items():
+        own = [run for run in runs if run['workdir'] == folder]
+        path = content['root'] / folder / CASE_FILE  # a case folder states its own title
+        sub = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        identifier = quote(folder) + '/'
+        root['hasPart'].append(ref(identifier))
+        graph.append(
+            {
+                '@id': identifier,
+                '@type': 'Dataset',
+                'name': sub.get('title') or PurePosixPath(folder).name,
+                'description': sub.get('summary')
+                or _summary(own, {name: files[name] for name in names}),
+                'hasPart': [ref(file_id(name)) for name in names],
+                'mentions': [ref('#run-' + run['run_id']) for run in own],
+            }
+        )
     if _material(content['runs']):
         root['about'] = [ref('#structure-' + key) for key in STRUCTURE]
     graph = [
@@ -760,7 +868,7 @@ def checklist(root: Path, case: dict, content: dict) -> list[tuple[bool, str]]:
         )
     else:
         items.append((True, 'DFT inputs found (%d files)' % len(named)))
-    if inputs is not None and inputs.get('engine') == 'Quantum ESPRESSO':
+    if any(setup[0].get('engine') == 'Quantum ESPRESSO' for setup in _setups(runs)):
         qe = sorted(name for name in files if name.endswith('.in'))
         items.append(
             (bool(qe), 'Quantum ESPRESSO input files found: %s' % ', '.join(qe))

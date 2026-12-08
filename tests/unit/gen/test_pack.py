@@ -294,3 +294,62 @@ def test_crate_fields_zenodo_reads(calculation, capsys):
     assert json.loads((calculation / 'case.json').read_text())['doi'] == '10.5281/zenodo.42'
     assert 'https://doi.org/10.5281/zenodo.42' in readme
     assert main_pack([str(calculation), '--no-questions', '--doi', 'zenodo.42']) == 1
+
+
+def test_one_package_from_several_workflow_folders(calculation, tmp_path, monkeypatch):
+    """Workflows of a paper packed from their parent folder (one DOI): one Dataset per workflow
+    folder, and one README section per distinct material and DFT setup."""
+    from PAOFLOW.PAOFLOW import PAOFLOW
+
+    paper = tmp_path / 'paper'
+    paper.mkdir()
+    shutil.move(calculation, paper / 'si_bands')
+    other = paper / 'si_dos'
+    other.mkdir()
+    shutil.copytree(SAVE, other / 'silicon.save')
+    (other / 'main.py').write_text('# the second driver\n')
+    (other / 'case.json').write_text(json.dumps({'title': 'Si DOS', 'summary': 'Figure 3.'}))
+    monkeypatch.chdir(other)
+    paoflow = PAOFLOW(savedir='silicon.save', outputdir='output', verbose=False)
+    paoflow.read_atomic_proj_QE()
+    paoflow.projectability()
+    paoflow.pao_hamiltonian()
+    paoflow.bands(ibrav=2, nk=10)
+    paoflow.finish_execution()
+    record = paper / 'si_bands' / 'output' / 'paoflow_outputs.json'
+    data = json.loads(record.read_text())
+    data['runs'][0]['inputs']['functional'] = 'PBEsol'  # a second DFT setup
+    record.write_text(json.dumps(data))
+
+    result = pack(paper, license='CC-BY-4.0')
+    with zipfile.ZipFile(result['path']) as archive:
+        graph = json.loads(archive.read(CRATE))['@graph']
+        readme = archive.read('README.md').decode()
+        names = set(archive.namelist())
+    by_id = {entity['@id']: entity for entity in graph}
+    root_parts = {ref['@id'] for ref in by_id['./']['hasPart']}
+    assert {'si_bands/', 'si_dos/'} <= root_parts
+    bands, dos = by_id['si_bands/'], by_id['si_dos/']
+    assert bands['@type'] == 'Dataset' and bands['name'] == 'si_bands'
+    assert bands['description'] == 'Si2: bands.'
+    assert (dos['name'], dos['description']) == ('Si DOS', 'Figure 3.')
+    for dataset, folder in ((bands, 'si_bands/'), (dos, 'si_dos/')):
+        parts = {ref['@id'] for ref in dataset['hasPart']}
+        assert parts == {name for name in names if name.startswith(folder)}
+        assert by_id[dataset['mentions']['@id']]['@type'] == 'CreateAction'
+    assert 'Exchange-correlation functional: PBEsol' in readme
+    assert 'Exchange-correlation functional: PBE\n' in readme
+    assert '## Material and DFT calculation of `si_bands/`' in readme
+    assert '## Material and DFT calculation of `si_dos/`' in readme
+    assert json.loads((paper / 'case.json').read_text())['summary'] == 'Si2: bands.'
+    validator = shutil.which('rocrate-validator')
+    if validator is not None:  # the validator test skips without it; this crate is checked too
+        folder = unpack(result['path'], tmp_path / 'opened')['folder']
+        done = subprocess.run(
+            [validator, 'validate', str(folder)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
