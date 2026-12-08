@@ -295,8 +295,96 @@ def dft_inputs(attributes: dict, arrays: dict) -> dict[str, Any] | None:
                 record[key] = ('GGA=' if name == 'vasprun.xml' and key == 'functional' else '') + (
                     found.group(1).strip()
                 )
+        record.update(dft_settings(name, text))
         break
     return record
+
+
+# VASP ISMEAR in the names QE gives the same smearings; other values are kept as ISMEAR=<n>.
+_ISMEAR = {0: 'gaussian', -1: 'fd', 1: 'mp'}
+
+
+def dft_settings(name: str, text: str) -> dict[str, Any]:
+    """Numerical settings of the DFT run that wrote a save, read from its XML.
+
+    Parameters
+    ----------
+    name : str
+        ``'data-file-schema.xml'`` (QE) or ``'vasprun.xml'`` (VASP); other names give nothing.
+    text : str
+        Content of the file.
+
+    Returns
+    -------
+    dict
+        The settings the file states, energies in eV: ``ecutwfc_ev``, ``ecutrho_ev`` (QE only),
+        ``conv_thr_ev`` (QE ``conv_thr``, VASP ``EDIFF``), ``smearing_type`` (QE names:
+        ``gaussian``, ``mp``, ``mv``, ``fd``), ``smearing_width_ev``, and for a generated mesh
+        ``kmesh`` with ``kmesh_offset``, the shift of the mesh from Γ in units of the mesh step.
+
+    Notes
+    -----
+    They describe the run that wrote the save, usually the nscf run PAOFLOW reads: its k mesh
+    and its threshold, not those of the scf run before it.  QE writes energies in Hartree, VASP
+    in eV.  A VASP Monkhorst-Pack mesh is off Γ by half a step along an even subdivision
+    (Monkhorst-Pack 1976), so
+
+    .. math:: s_i = u_i + \\tfrac{1}{2}\\,[\\text{Monkhorst-Pack and } n_i \\text{ even}],
+
+    with :math:`u_i` the ``usershift``; a QE mesh flag :math:`k_i = 1` is :math:`s_i = 1/2`.
+    """
+    from ..utils.constants import AU
+
+    def number(pattern: str) -> float | None:
+        found = re.search(pattern, text)
+        return float(found.group(1)) if found else None
+
+    settings: dict[str, Any] = {}
+    if name == 'data-file-schema.xml':
+        for key, tag in (
+            ('ecutwfc_ev', 'ecutwfc'),
+            ('ecutrho_ev', 'ecutrho'),
+            ('conv_thr_ev', 'conv_thr'),
+        ):
+            value = number(r'<%s>\s*([-+.\deE]+)\s*<' % tag)
+            if value is not None:
+                settings[key] = value * AU
+        found = re.search(r'<smearing degauss="([-+.\deE]+)"\s*>\s*(\w+)\s*<', text)
+        if found:
+            settings['smearing_type'] = found.group(2)
+            settings['smearing_width_ev'] = float(found.group(1)) * AU
+        found = re.search(
+            r'<monkhorst_pack nk1="(\d+)" nk2="(\d+)" nk3="(\d+)" k1="(\d)" k2="(\d)" k3="(\d)"',
+            text,
+        )
+        if found:
+            values = [int(value) for value in found.groups()]
+            settings['kmesh'] = values[:3]
+            settings['kmesh_offset'] = [value / 2 for value in values[3:]]
+    elif name == 'vasprun.xml':
+        for key, tag in (
+            ('ecutwfc_ev', 'ENCUT'),
+            ('conv_thr_ev', 'EDIFF'),
+            ('smearing_width_ev', 'SIGMA'),
+        ):
+            value = number(r'<i[^>]*name="%s"[^>]*>\s*([-+.\deE]+)' % tag)
+            if value is not None:
+                settings[key] = value
+        ismear = number(r'<i[^>]*name="ISMEAR"[^>]*>\s*([-+\d]+)')
+        if ismear is not None:
+            settings['smearing_type'] = _ISMEAR.get(int(ismear), 'ISMEAR=%d' % ismear)
+        found = re.search(r'<generation param="([^"]+)"\s*>(.*?)</generation>', text, re.DOTALL)
+        divisions = found and re.search(r'name="divisions"\s*>([^<]+)<', found.group(2))
+        if divisions:
+            mesh = [int(value) for value in divisions.group(1).split()]
+            shift = re.search(r'name="usershift"\s*>([^<]+)<', found.group(2))
+            user = [float(value) for value in shift.group(1).split()] if shift else [0.0] * 3
+            centred = not found.group(1).lower().startswith('m')
+            settings['kmesh'] = mesh
+            settings['kmesh_offset'] = [
+                u + (0.0 if centred or n % 2 else 0.5) for u, n in zip(user, mesh)
+            ]
+    return settings
 
 
 def _scalar(value: Any) -> Any:
@@ -424,6 +512,7 @@ def run_record(
     dict
     """
     from .. import __version__
+    from ..response.kubo_units import sheet_unit
 
     state = state if state is not None else {}
     files = _output_files(
@@ -513,10 +602,14 @@ def run_record(
             entry['call'] = written[entry['file']][1]
             # The unit of a frequency axis is the ``units`` argument of the call (phonon, IR
             # and Raman writers), not a property of the file name: the catalogue leaves it empty.
-            units = state['calls'][entry['call']]['arguments'].get('units')
+            arguments = state['calls'][entry['call']]['arguments']
+            units = arguments.get('units')
             for axis in entry.get('axes', []):
                 if axis['quantity'] == 'Frequency' and not axis['unit'] and isinstance(units, str):
                     axis['unit'] = units
+                # twoD writes sheet conductivities: the file header changes, so must the record
+                if arguments.get('twoD') is True:
+                    axis['unit'] = sheet_unit(axis['unit'])
     record.update(environment=environment(), infrastructure=infrastructure(), files=files)
     return record
 
@@ -750,6 +843,33 @@ def stamp_inputs(paths: list, root: str) -> tuple[list, dict]:
     return stamps, versions
 
 
+def _add_inputs(state: dict, paths: list | tuple) -> None:
+    """Hash input files or folders into ``state`` (each path once per process)."""
+    new = [path for path in paths if path and path not in state.setdefault('seen', [])]
+    if new:
+        state['seen'] += new
+        stamps, versions = stamp_inputs(new, os.getcwd())
+        known = {stamp['file'] for stamp in state.setdefault('input_files', [])}
+        state['input_files'] += [stamp for stamp in stamps if stamp['file'] not in known]
+        state.setdefault('input_versions', {}).update(versions)
+
+
+def _loaded_files(method: str, arguments: dict, attributes: dict | None) -> list[str]:
+    """Files a method reads back from an earlier PAOFLOW run.
+
+    Hashed as inputs, they link the run to its parent: the run whose record lists the same
+    sha256 among its outputs.
+    """
+    if method == 'restart_load':
+        return sorted(glob.glob(glob.escape(arguments['fname_prefix']) + '_*.json'))
+    if method == 'load_sparse_hamiltonian':
+        name = arguments['fname']  # the lookup of the method: as given, else in the output folder
+        if not os.path.isabs(name) and not os.path.exists(name) and attributes:
+            name = os.path.join(attributes.get('opath', ''), name)
+        return [name]
+    return []
+
+
 def record_function_call(
     output_path: str, name: str, arguments: dict | None = None, inputs: list | None = None
 ) -> None:
@@ -789,13 +909,7 @@ def record_function_call(
             encoded[key], rebuildable = encode_argument(value)
             state['replayable'] = state['replayable'] and rebuildable
         state['calls'].append({'method': name, 'arguments': encoded, 'status': 'ok'})
-        new = [path for path in inputs or () if path and path not in state.setdefault('seen', [])]
-        if new:  # each input is hashed once per process
-            state['seen'] += new
-            stamps, versions = stamp_inputs(new, os.getcwd())
-            known = {stamp['file'] for stamp in state.setdefault('input_files', [])}
-            state['input_files'] += [stamp for stamp in stamps if stamp['file'] not in known]
-            state.setdefault('input_versions', {}).update(versions)
+        _add_inputs(state, inputs or ())
         write_output_manifest({'opath': output_path}, state['start'], None, state, final=True)
     except Exception as exc:  # noqa: BLE001
         print('(run record not written: %s)' % exc)
@@ -818,6 +932,9 @@ def _record_call(
     for name, value in list(bound.arguments.items())[1:]:
         arguments[name], rebuildable = encode_argument(value)
         state['replayable'] = state['replayable'] and rebuildable
+    if ok:
+        loaded = _loaded_files(method.__name__, bound.arguments, controller.data_attributes)
+        _add_inputs(state, loaded)
     owner = type(host).__name__
     name = owner if method.__name__ == '__init__' else '%s.%s' % (owner, method.__name__)
     to_mb = 1024.0**2 if sys.platform == 'darwin' else 1024.0

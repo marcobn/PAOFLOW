@@ -12,7 +12,8 @@ One entry per run of the folder:
 - an identifier, and when the run started and finished (UTC);
 - the PAOFLOW version, and the commit when PAOFLOW runs from a git checkout;
 - the DFT calculation it started from: code and version, functional, cell, atoms,
-  pseudopotentials, and a checksum (sha256) of the input files;
+  pseudopotentials, a checksum (sha256) of the input files, and the numerical settings of the run
+  that wrote the save (cutoffs, convergence threshold, smearing and k mesh, energies in eV);
 - your script, with its checksum, and every PAOFLOW call it made, in order, with the arguments
   (defaults included), the time and the memory each took;
 - the versions of Python, numpy, scipy and mpi4py;
@@ -27,6 +28,10 @@ It never holds the name of the machine, your user name, a job number or an absol
 
 The output files themselves do not change: units and meaning travel in the record, not in file
 headers.
+
+A run that starts from a file of an earlier run (`restart_load`, `load_sparse_hamiltonian`)
+lists that file with its checksum: the earlier run is the one whose record has a file with the
+same checksum.
 
 For the electron-phonon steps the record also lists the phonon inputs (dynamical matrices,
 force constants, `dvscf` files, `phonopy.yaml`) with their checksums, and the phonopy version
@@ -46,10 +51,12 @@ In the folder where you ran your script:
 paoflow-pack
 ```
 
-It asks four things (title, authors, licence, and optionally the name of the machine; Enter
-accepts the value in brackets; an author is a name, then an ORCID if you have one, then a comma
-and the affiliation: `Ada Lovelace 0000-0002-1825-0097, University of London`) and writes `<folder>-package.zip`. That one file is what you
-upload to a repository such as Zenodo to get a DOI for a data-availability statement.
+It asks five things (title, authors, licence, and optionally the name of the machine and a DOI
+reserved on Zenodo; Enter accepts the value in brackets; an author is a name, then an ORCID if
+you have one, then a comma and the affiliation:
+`Ada Lovelace 0000-0002-1825-0097, University of London`) and writes `<folder>-package.zip`.
+That one file is what you deposit on Zenodo (below) to get a DOI for a data-availability
+statement.
 
 The package holds the output files, your scripts, the DFT input files and pseudopotentials, the
 run records, and two files written for it:
@@ -83,8 +90,44 @@ Good to know:
   does not allow it).
 - Only files PAOFLOW knows are packed: job logs and anything else in the folder stay out.
 - When a script ran several times, each file is described by the last run that wrote it.
-- For scripts and batch jobs: `paoflow-pack --no-questions --title "..." --author "Name ORCID, Affiliation"`.
+- For scripts and batch jobs: `paoflow-pack --no-questions --title "..." --author "Name ORCID, Affiliation" --doi 10.5281/zenodo.<n>`.
+- The DOI question is not in the Studio dialog yet: give it once on the command line, and
+  `case.json` keeps it for the button.
 - Nothing is uploaded. Neither command uses the network.
+
+## Deposit on Zenodo
+
+PAOFLOW makes the package; a person publishes it. Zenodo gives the DOI, keeps the record
+findable and keeps its metadata available even if the files are withdrawn. Two routes:
+
+**By hand, with the DOI inside the package** (recommended):
+
+1. On [zenodo.org](https://zenodo.org) start a new upload, reserve a DOI (*Get a DOI now!*)
+   and save the draft. A reserved DOI is lost if the draft is deleted.
+2. Pack with it: `paoflow-pack --doi 10.5281/zenodo.<n>` (or answer the question). The DOI
+   goes into `case.json`, the README and the `identifier` of `ro-crate-metadata.json`.
+3. Upload the zip into that draft and fill in the form from the package's `README.md`: title,
+   description, authors with ORCID, licence, keywords. *Resource type*: **Dataset**.
+4. Review and publish. Cite the DOI in the data-availability statement.
+
+**With [rocrate-inveniordm](https://github.com/ResearchObject/ro-crate-inveniordm)**, which
+fills in the form from `ro-crate-metadata.json`:
+
+```bash
+pip install rocrate-inveniordm
+paoflow-pack
+paoflow-unpack si_bands-package.zip          # the tool reads a crate folder
+export INVENIORDM_BASE_URL=https://zenodo.org/   # try https://sandbox.zenodo.org/ first
+export INVENIORDM_API_KEY=<token with the deposit:write and deposit:actions scopes>
+rocrate_inveniordm si_bands-package
+```
+
+It creates a draft; nothing is published. In the draft set *Resource type* to **Dataset** (the
+tool proposes *Workflow*, since the package's main entity is your driver script), check the
+authors and the licence, and publish. Then run `paoflow-pack --doi <the DOI>` once more, so
+your own copy records the DOI (the deposited package does not carry it on this route).
+
+## Opening a package
 
 To open a package someone gave you:
 

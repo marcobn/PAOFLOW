@@ -20,6 +20,7 @@ from PAOFLOW.gen.pack import (
     main_unpack,
     pack,
     parse_author,
+    parse_doi,
     unpack,
 )
 
@@ -78,7 +79,7 @@ def test_pack_then_unpack_preserves_every_file(calculation, tmp_path, capsys):
     ]
     assert main_pack([str(calculation), *arguments]) == 0
     printed = capsys.readouterr().out
-    assert '[x] Authors: A. Person' in printed and 'such as Zenodo' in printed
+    assert '[x] Authors: A. Person' in printed and 'Deposit on Zenodo' in printed
     assert '[x] Not included, listed by checksum' in printed
     archive = calculation / 'si_bands-package.zip'
     names = set(zipfile.ZipFile(archive).namelist())
@@ -191,7 +192,9 @@ def test_crate_passes_the_validator(calculation, tmp_path):
     validator = shutil.which('rocrate-validator')
     if validator is None:
         pytest.skip('rocrate-validator is not installed (pip install roc-validator)')
-    folder = unpack(pack(calculation, license='CC-BY-4.0')['path'], tmp_path / 'opened')['folder']
+    (calculation / 'case.json').write_text(json.dumps({'title': 'Si', 'tags': ['bands', 'Si']}))
+    result = pack(calculation, license='CC-BY-4.0', doi='10.5281/zenodo.1234567')
+    folder = unpack(result['path'], tmp_path / 'opened')['folder']
     done = subprocess.run(
         [validator, 'validate', str(folder)],
         capture_output=True,
@@ -200,3 +203,35 @@ def test_crate_passes_the_validator(calculation, tmp_path):
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_doi_in_any_form():
+    for text in (
+        '10.5281/zenodo.42',
+        'doi:10.5281/zenodo.42',
+        ' https://doi.org/10.5281/zenodo.42',
+    ):
+        assert parse_doi(text) == '10.5281/zenodo.42'
+    with pytest.raises(ValueError):
+        parse_doi('zenodo.42')
+
+
+def test_crate_fields_zenodo_reads(calculation, capsys):
+    """What rocrate-inveniordm maps to the Zenodo record: the reserved DOI as identifier, one
+    subject per keyword, the licence link from the identifier of the licence entity."""
+    (calculation / 'case.json').write_text(json.dumps({'title': 'Si', 'tags': ['bands', 'Si']}))
+    arguments = ['--no-questions', '--license', 'CC-BY-4.0', '--doi', 'doi:10.5281/zenodo.42']
+    assert main_pack([str(calculation), *arguments]) == 0
+    capsys.readouterr()
+    with zipfile.ZipFile(calculation / 'si_bands-package.zip') as archive:
+        graph = json.loads(archive.read(CRATE))['@graph']
+        readme = archive.read('README.md').decode()
+    by_id = {entity['@id']: entity for entity in graph}
+    root = by_id['./']
+    assert root['identifier'] == 'https://doi.org/10.5281/zenodo.42'
+    assert root['keywords'] == ['bands', 'Si']
+    licence = by_id[root['license']['@id']]
+    assert licence['identifier'] == 'https://spdx.org/licenses/CC-BY-4.0'
+    assert json.loads((calculation / 'case.json').read_text())['doi'] == '10.5281/zenodo.42'
+    assert 'https://doi.org/10.5281/zenodo.42' in readme
+    assert main_pack([str(calculation), '--no-questions', '--doi', 'zenodo.42']) == 1

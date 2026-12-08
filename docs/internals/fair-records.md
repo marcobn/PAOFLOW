@@ -9,7 +9,15 @@ What a code change owes this mechanism (a new output file, a new workflow functi
 file type) is the checklist of `.agents/skills/fair-records/SKILL.md`; this page is the design.
 
 There is no flag: the record is always written. Nothing is uploaded anywhere; the mechanism ends at
-a zip file a user uploads by hand.
+a zip file a user deposits by hand.
+
+**What "complete" means here.** PAOFLOW's part is done when every run is *FAIR-ready*: its record
+and its package carry everything a repository needs, and a person deposits the package. The
+principles that need a running service stay with the repository (Zenodo, `docs/studio/run-records.md`):
+the persistent identifier and its registration in a searchable index (F1, F4; the package carries
+a DOI reserved before packing), retrieval by identifier over HTTPS (A1), and metadata that outlives
+the data (A2). PAOFLOW answers for the metadata (F2, F3), the open formats and vocabularies (I1–I3),
+and the licence and provenance (R1). Decided on 2026-12-07.
 
 | Word | Meaning |
 |---|---|
@@ -52,7 +60,7 @@ Version 2 only adds keys to version 1; Studio reads the keys generically.
 | `run_id` | UUID of the run |
 | `status` | `unfinished` until `finish_execution()` returns, then `finished`. A killed or crashed script leaves `unfinished` |
 | `started_utc`, `finished_utc` | UTC times (the local-time `started`, `finished` remain) |
-| `inputs` | DFT engine, its full version string, the functional, cell and positions (bohr), species with pseudopotential names, and size and sha256 of the XML files and pseudopotentials of the save folder |
+| `inputs` | DFT engine, its full version string, the functional, cell and positions (bohr), species with pseudopotential names, and size and sha256 of the XML files and pseudopotentials of the save folder. Since 2026-12-07 also the settings of the run that wrote the save, read from its XML (`dft_settings`): `ecutwfc_ev`, `ecutrho_ev`, `conv_thr_ev`, `smearing_type`, `smearing_width_ev`, `kmesh`, `kmesh_offset` (shift from Γ in mesh steps). They describe that run, usually the nscf run, not the scf run before it |
 | `script` | Path and sha256 of the driver script |
 | `calls` | The method calls in order: name, resolved arguments (defaults included), seconds, peak memory of rank 0, `ok` or `failed` |
 | `replayable` | False when an argument could only be described (below) |
@@ -76,6 +84,9 @@ Rules:
   `*.fc`, `dvscf`, `phonopy*.yaml`, `*.epb*`) and the XML of a save, under `input_files`, and
   reads a version only where a file states it (`input_versions`: phonopy from `phonopy.yaml`,
   QE from `data-file-schema.xml`). The `ph.x` and EPW files PAOFLOW reads state no version.
+- Parent runs: the files `restart_load` and `load_sparse_hamiltonian` read back (`_loaded_files`)
+  go to `input_files` with their sha256. The run that wrote them is the one whose record lists
+  the same sha256 among its files; no `parents` key is needed.
 - The record is an output. Nothing reads it back as the configuration of a run.
 - There is no cap on the number of runs in one record.
 
@@ -114,8 +125,14 @@ two Hamiltonian terms) still returned 404, and QUDT has no unit for the bohr (on
 
 - `paoflow-pack` works in any folder that holds a run record and needs no arguments. It asks,
   in plain words, what only a person knows: title, authors (with ORCID), licence (CC-BY-4.0 on
-  Enter), and optionally the name of the machine. The answers go to `case.json` (new keys
-  `authors`, `license`) and can be given as command-line arguments.
+  Enter), and optionally the name of the machine and a DOI reserved on Zenodo. The answers go to
+  `case.json` (new keys `authors`, `license`, `doi`) and can be given as command-line arguments.
+- For the Zenodo route through `rocrate-inveniordm` (its `mapping.json`, read 2026-12-07): the
+  DOI is the crate root's `identifier` (`https://doi.org/...`), `keywords` is a list (the tool
+  makes one subject per element and does not split a string), and the SPDX licence entity
+  carries `identifier` (the tool takes the licence link from it, not from `@id`). The tool types
+  a record whose `mainEntity` is a `ComputationalWorkflow` as a workflow; the user page tells
+  the person to set *Dataset* in the draft, since changing `mainEntity` breaks the profile.
 - It computes the hashes the runs deferred and writes, at the top of the package,
   `ro-crate-metadata.json` (Workflow Run Crate when a driver script exists, Process Run Crate
   otherwise; each term a `DefinedTerm` with `sameAs` links) and a `README.md` for people.
@@ -161,15 +178,20 @@ sharing" button that calls the code of `paoflow-pack`. The record never depends 
 |---|---|
 | Recorder, incremental writes, record version 2 for `PAOFLOW` and `Transport` | Done |
 | Records for the electron-phonon writers and the `pyskeaf` command line (`record_function_call`, one explicit call each) | Done |
-| Library tight-binding runs (`models/_paoflow_runner.py`) | Covered by the recorder; they stay `unfinished` because they return the object without `finish_execution()` |
+| Library tight-binding runs (`models/_paoflow_runner.py`) | Covered by the recorder; they stay `unfinished` because they return the object without `finish_execution()`. Known limit, kept: the caller owns the object and may go on with it |
+| DFT numerical settings, parent links, reserved DOI in the package, Zenodo mapping | Done (2026-12-07) |
 | JSON Schema (`writers/run_record.schema.json`), definitions and shared-term links (`results/vocabulary.py`), user page (`docs/studio/run-records.md`) | Done |
-| Units that are empty in the catalogue | Open, and not a catalogue matter: most are dimensionless (ε, n, k, reflectivity, emissivity, α²F, transmission) or a point index (k path); the frequency axis of the phonon and IR/Raman files takes the `units` argument of the call that wrote the file (`run_record`). Still open: `twoD` of the Hall methods changes the unit and the record does not follow it (the argument is in `calls`) |
+| Units that are empty in the catalogue | Not a catalogue matter: most are dimensionless (ε, n, k, reflectivity, emissivity, α²F, transmission) or a point index (k path); the frequency axis of the phonon and IR/Raman files takes the `units` argument of the call that wrote the file (`run_record`). With `twoD=True` the conductivities become sheet values: `run_record` applies `sheet_unit` (S/cm to e²/ħ), as the file headers do; the Rashba–Edelstein `twoD` only rescales by `lt/st` and keeps its unit. Done |
 | Versions and hashes of the phonon and electron-phonon inputs (ph.x, phonopy, EPW) | Done (`stamp_inputs`); `phonon_dispersion` and the writers that carry the saves pass them |
 | Structure terms (QUDT, OPTIMADE) | Done (`STRUCTURE` in `results/vocabulary.py`) |
 | `paoflow-pack`, `paoflow-unpack` | Done; the crate passes `roc-validator` 0.14 at the required level (the test skips without the validator). At the recommended level the remaining findings are deliberate: no `publisher` (the repository is not known when packing), the driver script has no address, version or Bioschemas profile (it is a file of the package, not a registered workflow), and `actionStatus` is written as a link, as in the profile's examples, where the validator expects text |
 | Studio: readable *Run information* (`load_manifest`), the *From this run* line under each plot (`run_note`, from the `call` index the record keeps per file), the *Package for sharing* button (`/api/results/package`, the code of `paoflow-pack`) | Done |
 | Opening an unpacked folder as a case in Studio | Done: a folder with a `case.json` gives the Runs tab its steps when it is opened (`/api/cases/here`), unless a plan is already stored for it; its results open in the Results tab |
 
-Out of scope: upload to any repository, `CITATION.cff` and a DOI for the code, a flag to switch
-the record off, headers in `.dat` files or new output formats, a command that re-runs a case and
-compares numbers.
+Out of scope: upload to any repository (a person deposits; `rocrate-inveniordm` is documented,
+not called), `CITATION.cff` and a DOI for the code, a flag to switch the record off, headers in
+`.dat` files or new output formats, a command that re-runs a case and compares numbers (provenance
+suffices for R1; the integration tests compare against reference data), a NOMAD parser
+(`nomad-simulations` plugin; no NOMAD user has asked, and the crate carries the metadata), an
+OPTIMADE endpoint (PAOFLOW keeps no results database to serve) and an
+OPTIMADE client (`paoflow-gen-qe` already reads AFLOW and C2DB).

@@ -84,6 +84,19 @@
      "type": "array",
      "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}
     },
+    "ecutwfc_ev": {"description": "Wavefunction cutoff of the run that wrote the save (QE ecutwfc, VASP ENCUT), eV.", "type": "number"},
+    "ecutrho_ev": {"description": "Charge-density cutoff (QE ecutrho), eV.", "type": "number"},
+    "conv_thr_ev": {"description": "Electronic convergence threshold of the run that wrote the save (QE conv_thr, VASP EDIFF), eV.", "type": "number"},
+    "smearing_type": {"description": "Smearing in QE names (gaussian, mp, mv, fd); VASP values without a QE name as ISMEAR=<n>.", "type": "string"},
+    "smearing_width_ev": {"description": "Smearing width (QE degauss, VASP SIGMA), eV.", "type": "number"},
+    "kmesh": {
+     "description": "Generated k mesh of the run that wrote the save (usually the nscf run).",
+     "type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1}
+    },
+    "kmesh_offset": {
+     "description": "Shift of the k mesh from Gamma, in units of the mesh step.",
+     "type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}
+    },
     "files": {
      "description": "XML files and pseudopotentials of the save folder, relative to the working folder.",
      "type": "array", "items": {"$ref": "#/$defs/file"}
@@ -110,7 +123,7 @@
     "fermi_energy_dft_ev": {"type": "number"},
     "inputs": {"$ref": "#/$defs/inputs"},
     "input_files": {
-     "description": "Further input files of the run (phonons from ph.x or phonopy, DFT saves of the electron-phonon steps), relative to the folder the script ran in.",
+     "description": "Further input files of the run (phonons from ph.x or phonopy, DFT saves of the electron-phonon steps, files read back with restart_load or load_sparse_hamiltonian), relative to the folder the script ran in. A file with the sha256 of an output of another run links this run to that one.",
      "type": "array", "items": {"$ref": "#/$defs/file"}
     },
     "input_versions": {

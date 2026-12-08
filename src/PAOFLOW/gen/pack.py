@@ -69,6 +69,31 @@ NO_RECORD = (
     'PAOFLOW script.'
 )
 ORCID = re.compile(r'(?:https?://orcid\.org/)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])')
+DOI = re.compile(r'(?:doi:|https?://(?:dx\.)?doi\.org/)?(10\.\d{4,9}/\S+)', re.IGNORECASE)
+
+
+def parse_doi(text: str) -> str:
+    """The bare DOI (``10.5281/zenodo.123``) of a DOI written with or without its address.
+
+    Parameters
+    ----------
+    text : str
+        ``10.5281/zenodo.123``, ``doi:10.5281/zenodo.123`` or ``https://doi.org/10.5281/zenodo.123``.
+
+    Returns
+    -------
+    str
+        The DOI without prefix.
+
+    Raises
+    ------
+    ValueError
+        If the text is not a DOI.
+    """
+    found = DOI.fullmatch(text.strip())
+    if found is None:
+        raise ValueError('not a DOI: %r (expected 10.<registrant>/<suffix>)' % text)
+    return found.group(1)
 
 
 def parse_author(text: str) -> dict[str, str]:
@@ -248,8 +273,8 @@ def update_case(root: Path, content: dict, answers: dict[str, Any]) -> dict[str,
     content : dict
         Result of :func:`collect`.
     answers : dict
-        ``title``, ``authors`` (list of dict), ``license``, ``machine``; empty values are not
-        written.
+        ``title``, ``authors`` (list of dict), ``license``, ``machine``, ``doi``; empty values
+        are not written.
 
     Returns
     -------
@@ -327,6 +352,8 @@ def readme_text(case: dict, content: dict) -> str:
     )
     lines += ['- Authors: %s' % (authors or 'not given')]
     lines += ['- Licence: %s' % case.get('license', 'not given')]
+    if case.get('doi'):
+        lines += ['- DOI: [%s](https://doi.org/%s)' % (case['doi'], case['doi'])]
     lines += ['- Packaged on %s with PAOFLOW %s' % (time.strftime('%Y-%m-%d'), last['paoflow'])]
     inputs = _material(content['runs'])
     lines += ['', '## Material', '']
@@ -512,6 +539,8 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
         'hasPart': [ref(README)] + [ref(file_id(name)) for name in sorted(files)],
         'mentions': [ref('#run-' + run['run_id']) for run in runs],
     }
+    if case.get('doi'):
+        root['identifier'] = 'https://doi.org/' + case['doi']
     if licence:
         spdx = re.fullmatch(r'[A-Za-z0-9.+-]+', licence)
         root['license'] = ref('https://spdx.org/licenses/' + licence) if spdx else licence
@@ -521,6 +550,8 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
                     '@id': 'https://spdx.org/licenses/' + licence,
                     '@type': 'CreativeWork',
                     'name': licence,
+                    # rocrate-inveniordm takes the Zenodo licence link from identifier, not @id
+                    'identifier': 'https://spdx.org/licenses/' + licence,
                     'description': 'Licence of the files of this package (SPDX identifier %s).'
                     % licence,
                 }
@@ -528,7 +559,7 @@ def crate(case: dict, content: dict, readme_sha256: str, readme_bytes: int) -> d
     if people:
         root['author'] = people
     if case.get('tags'):
-        root['keywords'] = ', '.join(case['tags'])
+        root['keywords'] = list(case['tags'])  # one Zenodo subject per keyword
     if workflows:
         root['mainEntity'] = ref(file_id(workflows[-1]))
     if _material(content['runs']):
@@ -784,6 +815,7 @@ def pack(
     authors: list[dict[str, str]] | None = None,
     license: str | None = None,
     machine: str | None = None,
+    doi: str | None = None,
 ) -> dict[str, Any]:
     """Write the package of a calculation.
 
@@ -797,6 +829,10 @@ def pack(
         Stored in ``case.json`` when given; the stored values are used otherwise.
     authors : list of dict, optional
         ``{'name': ..., 'orcid': ...}`` per author (:func:`parse_author`).
+    doi : str, optional
+        A DOI reserved for the package (Zenodo: *Reserve DOI* on the draft), in any form
+        :func:`parse_doi` reads.  Stored in ``case.json`` and written as the ``identifier`` of
+        the crate.
 
     Returns
     -------
@@ -807,6 +843,8 @@ def pack(
     ------
     FileNotFoundError
         If the folder holds no run record.
+    ValueError
+        If ``doi`` is not a DOI.
 
     Notes
     -----
@@ -814,9 +852,16 @@ def pack(
     ``ro-crate-metadata.json`` exist only inside the zip; a ``README.md`` of the folder is packed
     as ``README.case.md``.
     """
+    doi = parse_doi(doi) if doi else None
     root = Path(folder).resolve()
     content = collect(root)
-    answers = {'title': title, 'authors': authors, 'license': license, 'machine': machine}
+    answers = {
+        'title': title,
+        'authors': authors,
+        'license': license,
+        'machine': machine,
+        'doi': doi,
+    }
     case = update_case(root, content, answers)
     content['files'][CASE_FILE] = {  # written just now: part of the package
         'bytes': (root / CASE_FILE).stat().st_size,
@@ -860,6 +905,7 @@ def main_pack(argv: list[str] | None = None) -> int:
     )
     parser.add_argument('--license', help='licence of the data (default %s)' % DEFAULT_LICENSE)
     parser.add_argument('--machine', help='name of the machine the runs were made on (optional)')
+    parser.add_argument('--doi', help='DOI reserved for the package on Zenodo (optional)')
     parser.add_argument(
         '--no-questions',
         action='store_true',
@@ -873,7 +919,7 @@ def main_pack(argv: list[str] | None = None) -> int:
     stored: dict[str, Any] = {}
     if (root / CASE_FILE).is_file():
         stored = json.loads((root / CASE_FILE).read_text(encoding='utf-8'))
-    title, licence, machine = args.title, args.license, args.machine
+    title, licence, machine, doi = args.title, args.license, args.machine, args.doi
     authors = [parse_author(text) for text in args.author or []]
     if not args.no_questions:
         print(
@@ -892,10 +938,18 @@ def main_pack(argv: list[str] | None = None) -> int:
             licence = ask('Licence', stored.get('license') or DEFAULT_LICENSE)
         if machine is None:
             machine = ask('Name of the machine (leave empty to omit)', stored.get('machine'))
+        if doi is None:
+            doi = ask('DOI reserved on Zenodo (leave empty to omit)', stored.get('doi'))
+    if doi:
+        try:
+            doi = parse_doi(doi)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
     if licence is None and not stored.get('license'):
         licence = DEFAULT_LICENSE
     print('Computing checksums and writing the package ...')
-    result = pack(root, args.output, title, authors or None, licence, machine)
+    result = pack(root, args.output, title, authors or None, licence, machine, doi or None)
     print()
     for fine, line in result['checklist']:
         print('  [%s] %s' % ('x' if fine else ' ', line))
@@ -909,7 +963,7 @@ def main_pack(argv: list[str] | None = None) -> int:
         'Checklist: %s'
         % ('complete' if not open_items else '%d item(s) to look at, marked [ ] above' % open_items)
     )
-    print('Upload this file to a repository such as Zenodo to get a DOI.')
+    print('To publish it on Zenodo, follow "Deposit on Zenodo" in the PAOFLOW documentation.')
     return 0
 
 

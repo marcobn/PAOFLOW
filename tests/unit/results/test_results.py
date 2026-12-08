@@ -757,3 +757,105 @@ def test_frequency_unit_comes_from_the_call(tmp_path):
     (entry,) = [e for e in run['files'] if e['file'] == 'phonon_dos.dat']
     assert entry['kind'] == 'phonon_dos'
     assert entry['axes'][0] == {'quantity': 'Frequency', 'unit': 'cm-1'}
+
+
+def test_sheet_unit_follows_twoD(tmp_path):
+    """``twoD=True`` writes sheet conductivities (e^2/hbar): the record follows the file header."""
+    from PAOFLOW.writers.output_manifest import MANIFEST, recorded
+
+    class Controller:
+        rank = 0
+        data_attributes = {'opath': str(tmp_path)}
+        data_arrays = {}
+
+    @recorded
+    class Driver:
+        def __init__(self):
+            self.data_controller = Controller()
+
+        def anomalous_Hall(self, twoD=False):
+            (tmp_path / ('ahcEf_%s.dat' % ('xy' if twoD else 'yz'))).write_text('0.0 1.0\n')
+
+    driver = Driver()
+    driver.anomalous_Hall()
+    driver.anomalous_Hall(twoD=True)
+    (run,) = json.loads((tmp_path / MANIFEST).read_text())['runs']
+    units = {e['file']: e['axes'][1]['unit'] for e in run['files'] if e['file'].startswith('ahc')}
+    assert units == {'ahcEf_yz.dat': 'S/cm', 'ahcEf_xy.dat': 'e^2/hbar, sheet'}
+
+
+def test_dft_settings_of_the_save():
+    """Cutoffs, threshold, smearing and k mesh, in eV, from the QE XML and a VASP vasprun."""
+    from PAOFLOW.utils.constants import AU
+    from PAOFLOW.writers.output_manifest import dft_settings
+
+    xml = Path(__file__).parents[2] / 'data' / 'snte' / 'data-file-schema.xml'
+    qe = dft_settings('data-file-schema.xml', xml.read_text())
+    assert qe == pytest.approx(
+        {
+            'ecutwfc_ev': 30.0 * AU,
+            'ecutrho_ev': 300.0 * AU,
+            'conv_thr_ev': 5e-9 * AU,
+            'smearing_type': 'gaussian',
+            'smearing_width_ev': 5e-4 * AU,
+            'kmesh': [15, 15, 1],
+            'kmesh_offset': [0.0, 0.0, 0.0],
+        }
+    )
+    vasprun = (
+        '<incar>\n <i name="ENCUT">    520.00000000</i>\n'
+        ' <i type="int" name="ISMEAR">    -1</i>\n <i name="SIGMA">      0.05000000</i>\n'
+        ' <i name="EDIFF">      0.00000100</i>\n</incar>\n<kpoints>\n'
+        ' <generation param="Monkhorst-Pack">\n'
+        '  <v type="int" name="divisions">       8        8        5 </v>\n'
+        '  <v name="usershift">      0.00000000       0.00000000       0.25000000 </v>\n'
+        ' </generation>\n</kpoints>\n'
+    )
+    assert dft_settings('vasprun.xml', vasprun) == pytest.approx(
+        {
+            'ecutwfc_ev': 520.0,
+            'conv_thr_ev': 1e-6,
+            'smearing_type': 'fd',
+            'smearing_width_ev': 0.05,
+            'kmesh': [8, 8, 5],
+            'kmesh_offset': [0.5, 0.5, 0.25],
+        }
+    )
+    assert dft_settings('other.xml', vasprun) == {}
+
+
+def test_a_loaded_file_links_the_run_to_its_parent(tmp_path, monkeypatch):
+    """A file read back with restart_load or load_sparse_hamiltonian is hashed as an input, so
+    the run that wrote it is found by its sha256."""
+    from PAOFLOW.writers.output_manifest import MANIFEST, recorded, sha256_file
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'out').mkdir()
+    (tmp_path / 'out' / 'sparse_hamiltonian.npz').write_bytes(b'bonds')
+    (tmp_path / 'dump_0.json').write_bytes(b'state')
+
+    class Controller:
+        rank = 0
+        data_attributes = {'opath': str(tmp_path / 'out')}
+        data_arrays = {}
+
+    @recorded
+    class Driver:
+        def __init__(self):
+            self.data_controller = Controller()
+
+        def restart_load(self, fname_prefix='paoflow_dump'):
+            pass
+
+        def load_sparse_hamiltonian(self, fname='sparse_hamiltonian.npz'):
+            pass
+
+    driver = Driver()
+    driver.restart_load('dump')
+    driver.load_sparse_hamiltonian()
+    (run,) = json.loads((tmp_path / 'out' / MANIFEST).read_text())['runs']
+    hashes = {stamp['file']: stamp['sha256'] for stamp in run['input_files']}
+    assert hashes == {
+        'dump_0.json': sha256_file('dump_0.json'),
+        'out/sparse_hamiltonian.npz': sha256_file('out/sparse_hamiltonian.npz'),
+    }
