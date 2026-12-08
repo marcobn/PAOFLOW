@@ -159,7 +159,7 @@ def run_note(folder: str, file: str) -> str | None:
         Start of the run, its identifier, the PAOFLOW version and commit, and the call that
         wrote the file; None when no run record lists the file.
     """
-    from ..writers.output_manifest import call_text, run_of_file
+    from ..records.recorder import call_text, run_of_file
 
     found = run_of_file(folder, file)
     if found is None:
@@ -196,7 +196,7 @@ def package_folder(start: Path, top: Path) -> Path:
         the last run of the record; ``start`` when there is none.
     """
     from ..gen.cases import CASE_FILE
-    from ..writers.output_manifest import MANIFEST
+    from ..records.recorder import MANIFEST
 
     script = None
     try:
@@ -438,7 +438,7 @@ def register(app: 'GuiApp') -> None:
     @app.route('POST', '/api/results/package/info')
     def package_info(request: Request) -> Response:
         from ..gen.cases import CASE_FILE
-        from ..gen.pack import DEFAULT_LICENSE, author_text
+        from ..records.pack import DEFAULT_LICENSE, author_text
 
         start = Path(_folder(app, request.json()))
         sandbox = app.sandbox  # the search stays inside the folder the session may read
@@ -463,7 +463,7 @@ def register(app: 'GuiApp') -> None:
 
     @app.route('POST', '/api/results/package')
     def package(request: Request) -> Response:
-        from ..gen.pack import pack, parse_author
+        from ..records.pack import pack, parse_author
 
         app.require_writable()
         payload = request.json()

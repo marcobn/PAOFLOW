@@ -206,7 +206,7 @@ def test_silicon_intrinsic_level_dense_and_sparse(tmp_path):
     assert level == pytest.approx(levels[0], abs=1e-6)
     assert 'HRs' not in sparse.data_controller.data_arrays  # the bond list is kept
 
-    from PAOFLOW.writers.output_manifest import run_record
+    from PAOFLOW.records.recorder import run_record
 
     facts = run_record(attr, 0.0, attr['opath'])
     assert [r['temperature_k'] for r in facts['charge_neutral_fermi_level']] == [300.0, 600.0]

@@ -30,7 +30,7 @@ and the licence and provenance (R1). Decided on 2026-12-07.
 
 This is the part a maintainer of `PAOFLOW.py` and `Transport.py` needs to know.
 
-- One class decorator, `@recorded` (`src/PAOFLOW/writers/output_manifest.py`), sits above
+- One class decorator, `@recorded` (`src/PAOFLOW/records/recorder.py`), sits above
   `@sparse_aware` on `PAOFLOW` and on `Transport`. It wraps the constructor and every public
   method. No method body changes, and no method or argument is added, so no sparse role changes.
 - The wrapper only observes. It passes arguments and results through unchanged, keeps name,
@@ -144,7 +144,7 @@ two Hamiltonian terms) still returned 404, and QUDT has no unit for the bohr (on
 - `paoflow-unpack <zip>` checks every hash, lays out the case folder and prints the steps to
   reproduce. It does not re-run anything.
 
-As built (`src/PAOFLOW/gen/pack.py`; `pack()` and `unpack()` are the functions Studio will
+As built (`src/PAOFLOW/records/pack.py`; `pack()` and `unpack()` are the functions Studio will
 call):
 
 - The folder to pack is the one the script ran in. Records are searched below it; a path a
@@ -190,7 +190,7 @@ sharing" button that calls the code of `paoflow-pack`. The record never depends 
 | Library tight-binding runs (`models/_paoflow_runner.py`) | Covered by the recorder; they stay `unfinished` because they return the object without `finish_execution()`. Known limit, kept: the caller owns the object and may go on with it |
 | DFT numerical settings, parent links, reserved DOI in the package, Zenodo mapping | Done (2026-12-07) |
 | Several workflow folders in one package (one `Dataset` per folder, materials per folder) | Done (2026-12-08) |
-| JSON Schema (`writers/run_record.schema.json`), definitions and shared-term links (`results/vocabulary.py`), user page (`docs/studio/run-records.md`) | Done |
+| JSON Schema (`records/run_record.schema.json`), definitions and shared-term links (`results/vocabulary.py`), user page (`docs/studio/run-records.md`) | Done |
 | Units that are empty in the catalogue | Not a catalogue matter: most are dimensionless (ε, n, k, reflectivity, emissivity, α²F, transmission) or a point index (k path); the frequency axis of the phonon and IR/Raman files takes the `units` argument of the call that wrote the file (`run_record`). With `twoD=True` the conductivities become sheet values: `run_record` applies `sheet_unit` (S/cm to e²/ħ), as the file headers do; the Rashba–Edelstein `twoD` only rescales by `lt/st` and keeps its unit. Done |
 | Versions and hashes of the phonon and electron-phonon inputs (ph.x, phonopy, EPW) | Done (`stamp_inputs`); `phonon_dispersion` and the writers that carry the saves pass them |
 | Structure terms (QUDT, OPTIMADE) | Done (`STRUCTURE` in `results/vocabulary.py`) |

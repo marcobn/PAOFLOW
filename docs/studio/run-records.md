@@ -153,9 +153,9 @@ than 20 GB is refused; if you expect one that large, pass `--max-size <GB>` (`0`
 ## Format
 
 The record is JSON. Its schema ships with the package
-(`PAOFLOW/writers/run_record.schema.json`); later versions only add keys.
+(`PAOFLOW/records/run_record.schema.json`); later versions only add keys.
 
-```{literalinclude} ../../../src/PAOFLOW/writers/run_record.schema.json
+```{literalinclude} ../../../src/PAOFLOW/records/run_record.schema.json
 :language: json
 ```
 

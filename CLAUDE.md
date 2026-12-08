@@ -13,7 +13,7 @@ user-invocable: true
     - `.agents/skills/learn/SKILL.md`: writing and reviewing the Learn section (`docs/learn/tutorials/tutorialNN.ipynb`, `docs/learn/howtos/<task>.md`, `docs/learn/theory/<topic>.md`) ; every tutorial and how-to is built on one case of `examples/cases`, whose inputs and data it starts from, and never edits it (terms in `CONTEXT.md`)
     - `.agents/skills/feature-design/SKILL.md`: API and module design rules (summarized in section 5)
     - `.agents/skills/sparse-backend/SKILL.md`: the sparse role every public `PAOFLOW.py` method needs, design notes and memory contract for `src/PAOFLOW/sparse/`. Read it before adding or changing a public `PAOFLOW.py` method or touching the sparse backend
-    - `.agents/skills/fair-records/SKILL.md`: what a change owes the run record (`paoflow_outputs.json`) and `paoflow-pack`. Read it before adding or renaming an output file, adding a workflow function that writes files, reading a new kind of input file, or touching the recorder, the record schema, the results catalogue or `gen/pack.py`
+    - `.agents/skills/fair-records/SKILL.md`: what a change owes the run record (`paoflow_outputs.json`) and `paoflow-pack`. Read it before adding or renaming an output file, adding a workflow function that writes files, reading a new kind of input file, or touching the recorder, the record schema, the results catalogue or `records/` (`recorder.py`, `pack.py`)
 
     Several developers share these skills. When a request would break a rule in one of them, or the task cannot be done without breaking one, stop before doing that part. Name the skill and the rule, say why the rule exists, and offer the version that follows it. Go ahead with the exception only if the developer explicitly overrides that rule in their reply. An earlier override, one given for another file, or a general "go ahead" does not count. Record the override only in the commit message, never in the file itself: give it in the final report so it can go into the commit message (the learn skill defines the `Override:` trailer its checks read from `git log`).
 
@@ -80,6 +80,9 @@ user-invocable: true
                           fermi_plotter
       graphics/           Color and plotting utilities
       writers/            BXSF / XSF / BoltzTraP2 writers
+      records/            Run records and packages: recorder.py (@recorded, record_function_call, writes
+                          paoflow_outputs.json; run_record.schema.json beside it), pack.py (paoflow-pack /
+                          paoflow-unpack, RO-Crate zip). writers/output_manifest.py is a back-compat alias
       utils/              Constants, MPI communication, FFT grids, smearing, pyints (Gaussian integrals),
                           point_groups (crystal classes, rank-3 tensor symmetrisation, k-grid reduction)
       acbn0_native/, epsilon_native/, elphon_native/   Optional bridges to the Rust extension, with pure-Python fallback

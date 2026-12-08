@@ -20,7 +20,7 @@ from ..phonon_assisted_absorption import (
     varshni_shift,
     write_emissivity_outputs,
 )
-from ...writers.output_manifest import record_function_call
+from ...records.recorder import record_function_call
 from .system import Electrons, ElphonSystem, is_root
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from PAOFLOW.gen.cases import load_case
-from PAOFLOW.gen.pack import (
+from PAOFLOW.records.pack import (
     CRATE,
     author_text,
     main_pack,
@@ -83,9 +83,9 @@ def scheduler(monkeypatch):
     monkeypatch.setattr(socket, 'gethostname', lambda: IDENTIFYING['HOSTNAME'])
     monkeypatch.setattr(platform, 'node', lambda: IDENTIFYING['HOSTNAME'])
     # the record reads the machine once per process: read it again here, and again afterwards
-    from PAOFLOW.writers import output_manifest
+    from PAOFLOW.records import recorder
 
-    cached = (output_manifest.environment, output_manifest.infrastructure)
+    cached = (recorder.environment, recorder.infrastructure)
     for function in cached:
         function.cache_clear()
     yield

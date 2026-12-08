@@ -1,7 +1,7 @@
 import numpy as np
 
 from .sparse.dispatch import sparse_aware, sparse_base_cell, sparse_override, sparse_shared
-from .writers.output_manifest import recorded
+from .records.recorder import recorded
 
 
 @recorded
@@ -582,7 +582,7 @@ class PAOFLOW:
             tt = time() - self.start_time
             print('Total CPU time =%s%8.3f sec' % (25 * ' ', tt))
             # The run record (paoflow_outputs.json) is marked finished by the @recorded wrapper
-            # of this method (writers/output_manifest.py).
+            # of this method (records/recorder.py).
 
         verbose = self.data_controller.data_attributes['verbose']
 

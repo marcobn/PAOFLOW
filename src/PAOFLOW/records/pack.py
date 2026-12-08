@@ -27,8 +27,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, unquote
 
-from ..writers.output_manifest import MANIFEST, axes_text, call_text, formula, sha256_file
-from .cases import CASE_FILE, SCRIPTS
+from .recorder import MANIFEST, axes_text, call_text, formula, sha256_file
+from ..gen.cases import CASE_FILE, SCRIPTS
 
 CRATE = 'ro-crate-metadata.json'
 README = 'README.md'
@@ -993,7 +993,7 @@ def pack(
 
 def main_pack(argv: list[str] | None = None) -> int:
     """Command line of ``paoflow-pack``."""
-    from .paoflow_driver import ask
+    from ..gen.paoflow_driver import ask
 
     parser = argparse.ArgumentParser(
         prog='paoflow-pack',
@@ -1148,7 +1148,7 @@ def unpack(
 
 def _steps(folder: Path) -> list[str]:
     """The steps to reproduce an unpacked calculation, from its ``case.json``."""
-    from .cases import case_plan, load_case
+    from ..gen.cases import case_plan, load_case
 
     lines = []
     try:

@@ -858,7 +858,7 @@ def load_manifest(ref: DatasetRef, root: str, options: dict) -> Dataset:
         ``text``: the steps in order with time and memory, the structure, the input files and
         the files written with their quantities, units and the step that wrote them.
     """
-    from ..writers.output_manifest import axes_text, call_text, formula
+    from ..records.recorder import axes_text, call_text, formula
 
     dataset = _new(ref)
     dataset.family = 'text'

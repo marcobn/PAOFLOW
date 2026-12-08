@@ -7,7 +7,7 @@ import warnings
 from typing import Sequence
 
 from ...phonon.qe_force_constants import THZ_TO_CM1, q2r_matdyn
-from ...writers.output_manifest import record_function_call
+from ...records.recorder import record_function_call
 from .system import ElphonSystem
 
 

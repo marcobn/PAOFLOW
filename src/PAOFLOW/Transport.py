@@ -6,7 +6,7 @@ import numpy as np
 from mpi4py import MPI
 from numpy.typing import NDArray
 
-from PAOFLOW.writers.output_manifest import recorded
+from PAOFLOW.records.recorder import recorded
 
 if TYPE_CHECKING:
     from PAOFLOW.DataController import DataController

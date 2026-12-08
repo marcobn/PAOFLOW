@@ -27,7 +27,7 @@ from typing import Mapping, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from ...writers.output_manifest import record_function_call
+from ...records.recorder import record_function_call
 from .system import is_root
 
 _trapezoid = getattr(np, 'trapezoid', None) or np.trapz

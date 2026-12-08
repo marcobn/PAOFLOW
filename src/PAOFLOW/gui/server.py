@@ -538,7 +538,7 @@ def paoflow_data_folders() -> list[Path]:
 
 
 #: Subpackages whose Python code the server runs; an edit of one needs a restart of the server.
-SERVER_PACKAGES = ('gui', 'gen', 'results', 'writers')
+SERVER_PACKAGES = ('gui', 'gen', 'records', 'results', 'writers')
 
 
 def code_changed_since(started: float) -> bool:

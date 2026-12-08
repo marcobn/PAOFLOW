@@ -35,7 +35,7 @@ user, 7 November 2026). The Python package stays `PAOFLOW.gui` and the extra sta
 | generator questions | `gen/questions/` (`model`, `prompt`, `resolve`, `common`, `run`, `acbn0`, `phonon`, `elphon`, `sscha`) |
 | generator support | `gen/outputs.py` (`workflow_outputs`, `GeneratedFile`, `run_plan`, `RunStep`), `gen/safe_lists.py` (AST list expressions instead of `eval`), `gen/system_summary.py` (QE save, `pw.x` input and UPF headers; the D4 defaults) |
 | results layer | `results/` (`model`, `columns`, `catalogue`, `discovery`, `loaders`, `volumes`, `figures`, `palette`, `export`, `report`) |
-| output manifest | `writers/output_manifest.py`, called by `PAOFLOW.finish_execution` (D6) |
+| output manifest | `records/recorder.py`, called by `PAOFLOW.finish_execution` (D6) |
 | server and front end | `gui/` (`cli`, `server`, `security`, `workspace`, `generator_api`, `results_api`, `jobs`) and `gui/static/` (`index.html`, `css/app.css`, `js/{app,api,dom,form,setup,browser,codeview,plots,results,runs}.js`) |
 | packaging | console script `paoflow-studio`, extra `gui = ["plotly>=5.18"]`, `paoflow-gen --gui` |
 
@@ -786,7 +786,7 @@ returned no plan, and the dialog fell back to the property form's plan or to "Co
   refreshed after *Write*. The Runs tab has *Run a pw.x input…* (a file picker inside the root).
 - `showPlan` no longer falls back to the property form's plan for a tool; it asks for a restart instead.
 - `GuiApp.started` and `server.code_changed_since`: the session reports `restart_needed` when a module of
-  `gui/`, `gen/`, `results/` or `writers/` is newer than the server. The page shows a banner (checked at load
+  `gui/`, `gen/`, `records/`, `results/` or `writers/` is newer than the server. The page shows a banner (checked at load
   and when the tab becomes visible). Static files are read from disk, so only the Python needs the restart.
 - Found on the way: a resolve that was pending or in flight when the user switched from a workflow to a tool
   posted the tool's name (404, an error toast) and could render into the tool's preview. `selectWorkflow` now
