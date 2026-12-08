@@ -134,7 +134,7 @@ def build_landauer_script(cfg: dict) -> str:
         '        verbose=False,',
         '    )',
         *_projection_lines(cfg, configuration='BASIS'),
-        '    p.projectability(pthr=PTHR)',
+        '    p.projectability(pthr=PTHR, k_weights=True)',
         '    p.pao_hamiltonian()',
         '    if DOUBLINGS:',
         "        axis = 'xyz'.index(TRANSPORT_DIRECTION)",

@@ -637,7 +637,7 @@ def _nonlinear_run_lines(cfg):
     ]
     lines.extend(_projection_lines(cfg, configuration="'extended'"))
     lines += [
-        '    p.projectability(pthr=PTHR)',
+        '    p.projectability(pthr=PTHR, k_weights=True)',
         '    p.pao_hamiltonian()',
     ]
     lines += _nonlinear_call_lines(cfg)
@@ -781,7 +781,7 @@ def build_run_script(cfg):
         body.append('    )')
         body.append('')
         body.extend(_projection_lines(cfg, configuration='STD_BASIS'))
-        body.append('    p.projectability(pthr=PTHR)')
+        body.append('    p.projectability(pthr=PTHR, k_weights=True)')
         body.append('    p.pao_hamiltonian()')
         body.append('')
         body.extend(topology_search_lines(cfg))
@@ -820,7 +820,7 @@ def build_run_script(cfg):
         lines.append('    )')
         lines.append('')
         lines.extend(_projection_lines(cfg, configuration="'extended'"))
-        lines.append('    p.projectability(pthr=PTHR)')
+        lines.append('    p.projectability(pthr=PTHR, k_weights=True)')
         lines.append('    p.pao_hamiltonian()')
         lines.append('    if NFFT is not None:')
         lines.append(
@@ -1166,7 +1166,7 @@ def build_acbn0_script(cfg):
     else:
         lines.append('    # Standard basis for the projections, as required for ACBN0.')
         lines.append("    p.projections(basispath=BASISPATH, configuration='standard')")
-    lines.append('    p.projectability(pthr=0.95)')
+    lines.append('    p.projectability(pthr=0.95, k_weights=True)')
     lines.append('    p.pao_hamiltonian()')
     if _wants_explicit_band_path(cfg):
         lines.append('    p.bands(ibrav=IBRAV, nk=NK, band_path=BAND_PATH,')

@@ -269,7 +269,7 @@ def doped_transport_run_lines(
         '    )',
         '',
         *projection_lines,
-        '    p.projectability(pthr=PTHR)',
+        '    p.projectability(pthr=PTHR, k_weights=True)',
         '    p.pao_hamiltonian()',
         '    if NFFT is not None:',
         '        p.interpolated_hamiltonian(nfft1=NFFT[0], nfft2=NFFT[1], nfft3=NFFT[2]%s)'
