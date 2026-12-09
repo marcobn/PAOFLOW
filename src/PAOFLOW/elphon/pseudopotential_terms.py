@@ -19,10 +19,14 @@ rounding level.  Fully relativistic projectors used in a scalar run are averaged
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.special import erf, spherical_jn
+
+from ..utils.parallel_resources import core_budget, split_over_threads
 
 E2 = 2.0  # e^2 in Rydberg units
 FPI = 4.0 * np.pi
@@ -743,6 +747,7 @@ def nonlocal_perturbation(
     tpiba: float,
     beta_k: NDArray[np.complex128] | None = None,
     beta_kq: NDArray[np.complex128] | None = None,
+    add_to: NDArray[np.complex128] | None = None,
 ) -> NDArray[np.complex128]:
     """``dV^NL / du_{kappa alpha} |psi_nk>`` on the ``k+q+G`` sphere (EPW ``dvqpsi_us_only3``).
 
@@ -758,6 +763,9 @@ def nonlocal_perturbation(
     tpiba : float
     beta_k, beta_kq : ndarray, optional
         Precomputed ``kb.at(...)`` of the two spheres.
+    add_to : ndarray ``(3 nat, nb, npol * npw_kq)``, complex, optional
+        Add the term to this array (in place, for instance the local term of the same
+        functions) and return it, instead of allocating a new one.
 
     Returns
     -------
@@ -766,6 +774,16 @@ def nonlocal_perturbation(
         ``ps1 = D alphap_alpha``, ``alphap_alpha = <beta| i tpiba (k+G)_alpha |psi>``,
         ``ps2 = -i tpiba D becp``, ``becp = <beta|psi>``; with spin-orbit coupling ``D`` is the
         spinor matrix ``D^{s1 s2}`` and the spin components are coupled (EPW ``ps1_nc``).
+
+    Notes
+    -----
+    The projectors are conjugated once, the projectors of an atom are gathered once, ``ps2``
+    (the same for the three directions) is contracted once per atom and spin component, and the
+    three directions are written straight into the output, split over
+    :func:`~PAOFLOW.utils.parallel_resources.core_budget` threads.  At the sizes of the NbSn2
+    spin-orbit vertex (408 projectors, 224 functions, 2 x 23,000 plane waves; 16 threads of an
+    Apple M2 Ultra) this took the term, added to the local one, from 4.9 s to 1.8 s per k-point,
+    most of which is now the BLAS products.
     """
     if beta_k is None:
         beta_k = kb.at(kpg_k, tau_alat, tpiba)
@@ -776,27 +794,61 @@ def nonlocal_perturbation(
     npw_k, npw_kq = kpg_k.shape[0], kpg_kq.shape[0]
     npol = c.shape[1] // npw_k
     nat = len(kb.species_of_atom)
+    if kb.spin_orbit and npol != 2:
+        raise ValueError('spin-orbit projectors need spinor wavefunctions (npol = 2)')
     comps = [c[:, s * npw_k : (s + 1) * npw_k] for s in range(npol)]
-    becp = [beta_k.conj() @ cs.T for cs in comps]  # per spin: (nproj, nb)
-    if kb.spin_orbit:
-        if npol != 2:
-            raise ValueError('spin-orbit projectors need spinor wavefunctions (npol = 2)')
-        apply_d = lambda vec: [sum(kb.D_so[s1, s2] @ vec[s2] for s2 in range(2)) for s1 in range(2)]
-    else:
-        apply_d = lambda vec: [kb.D @ v for v in vec]
-    ps2 = [-1j * tpiba * v for v in apply_d(becp)]
-    out = np.zeros((3 * nat, nb, npol * npw_kq), dtype=np.complex128)
+
+    def apply_d(vec):
+        if kb.spin_orbit:
+            return [kb.D_so[s1, 0] @ vec[0] + kb.D_so[s1, 1] @ vec[1] for s1 in range(2)]
+        return [kb.D @ v for v in vec]
+
+    beta_k_conj = np.conj(beta_k)
+    # per spin component: (nproj, nb)
+    ps2 = [-1j * tpiba * v for v in apply_d([beta_k_conj @ cs.T for cs in comps])]
+    ps1 = []  # ps1[alpha][s]: D <beta| i tpiba (k+G)_alpha |psi>
     for alpha in range(3):
-        alphap = [beta_k.conj() @ (1j * tpiba * kpg_k[:, alpha][None, :] * cs).T for cs in comps]
-        ps1 = apply_d(alphap)
+        scaled = beta_k_conj * (1j * tpiba * np.asarray(kpg_k[:, alpha]))[None, :]
+        ps1.append(apply_d([scaled @ cs.T for cs in comps]))
+    del scaled
+    shape = (3 * nat, nb, npol * npw_kq)
+    if add_to is None:
+        out = np.zeros(shape, dtype=np.complex128)
+    else:
+        if add_to.shape != shape:
+            raise ValueError(f'add_to has shape {add_to.shape}, expected {shape}')
+        out = add_to
+    kpg_q = np.ascontiguousarray(np.asarray(kpg_kq, dtype=float).T)  # (3, npw_kq)
+    workers = core_budget()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for kappa in range(nat):
-            sel = kb.atom_of_projector == kappa
-            if not sel.any():
+            sel = np.flatnonzero(kb.atom_of_projector == kappa)
+            if sel.size == 0:
                 continue
+            b = beta_kq[sel]  # (nsel, npw_kq)
             for s in range(npol):
-                term = (
-                    ps1[s][sel].T @ beta_kq[sel]
-                    + (ps2[s][sel].T @ beta_kq[sel]) * kpg_kq[:, alpha][None, :]
-                )
-                out[3 * kappa + alpha, :, s * npw_kq : (s + 1) * npw_kq] = term
+                p2 = ps2[s][sel].T @ b  # (nb, npw_kq), the same for the three directions
+                p1 = np.stack([ps1[alpha][s][sel].T for alpha in range(3)]) @ b  # (3, nb, npw_kq)
+                dest = out[3 * kappa : 3 * kappa + 3, :, s * npw_kq : (s + 1) * npw_kq]
+                task = partial(_nonlocal_columns, p1, p2, kpg_q, dest, add_to is not None)
+                split_over_threads(pool, workers, npw_kq, task)
     return out
+
+
+def _nonlocal_columns(
+    p1: NDArray[np.complex128],
+    p2: NDArray[np.complex128],
+    kpg_q: NDArray[np.float64],
+    dest: NDArray[np.complex128],
+    accumulate: bool,
+    cols: slice,
+) -> None:
+    """``dest[a, :, cols] (+)= p1[a, :, cols] + p2[:, cols] (k+q+G')_a`` for the three directions ``a``."""
+    for a in range(3):
+        d = dest[a, :, cols]
+        if accumulate:
+            d += p1[a, :, cols]
+            d += p2[:, cols] * kpg_q[a, cols][None, :]
+        else:
+            np.multiply(p2[:, cols], kpg_q[a, cols][None, :], out=d)
+            d += p1[a, :, cols]

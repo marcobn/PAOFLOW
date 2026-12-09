@@ -186,3 +186,77 @@ def test_projector_q_table_hook_reproduces_the_simpson_table():
     assert np.allclose(hooked, table, atol=1e-12)
     kb = KleinmanBylanderProjectors({'X': upf}, ['X'], omega, 4.0)
     assert np.allclose(kb.tables['X'][0], table, atol=1e-12)
+
+
+def _nonlocal_reference(kb, c, kpg_k, kpg_kq, tpiba, beta_k, beta_kq):
+    """The term as written before 9 Dec 2026 (one direction, atom and spin component at a time)."""
+    nb, npw_k, npw_kq = c.shape[0], kpg_k.shape[0], kpg_kq.shape[0]
+    npol = c.shape[1] // npw_k
+    nat = len(kb.species_of_atom)
+    comps = [c[:, s * npw_k : (s + 1) * npw_k] for s in range(npol)]
+    becp = [beta_k.conj() @ cs.T for cs in comps]
+    if kb.spin_orbit:
+        apply_d = lambda vec: [sum(kb.D_so[s1, s2] @ vec[s2] for s2 in range(2)) for s1 in range(2)]
+    else:
+        apply_d = lambda vec: [kb.D @ v for v in vec]
+    ps2 = [-1j * tpiba * v for v in apply_d(becp)]
+    out = np.zeros((3 * nat, nb, npol * npw_kq), dtype=np.complex128)
+    for alpha in range(3):
+        alphap = [beta_k.conj() @ (1j * tpiba * kpg_k[:, alpha][None, :] * cs).T for cs in comps]
+        ps1 = apply_d(alphap)
+        for kappa in range(nat):
+            sel = kb.atom_of_projector == kappa
+            if not sel.any():
+                continue
+            for s in range(npol):
+                term = (
+                    ps1[s][sel].T @ beta_kq[sel]
+                    + (ps2[s][sel].T @ beta_kq[sel]) * kpg_kq[:, alpha][None, :]
+                )
+                out[3 * kappa + alpha, :, s * npw_kq : (s + 1) * npw_kq] = term
+    return out
+
+
+@pytest.mark.parametrize('spin_orbit', [False, True])
+@pytest.mark.parametrize('threads', ['1', '3'])
+def test_nonlocal_perturbation_matches_the_reference(monkeypatch, spin_orbit, threads):
+    """Same term as the direction-by-direction reference, written or added (atom 2 has no projectors)."""
+    from types import SimpleNamespace
+
+    from PAOFLOW.elphon.pseudopotential_terms import nonlocal_perturbation
+
+    monkeypatch.setenv('LOKY_MAX_CPU_COUNT', threads)
+    rng = np.random.default_rng(7)
+    nat, nb, npw_k, npw_kq = 3, 4, 11, 13
+    atom_of_projector = np.array([0, 0, 1, 0, 1, 1, 1])  # unordered; atom 2 has none
+    nproj, npol = atom_of_projector.size, 2 if spin_orbit else 1
+
+    def cplx(*shape):
+        return rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+
+    kb = SimpleNamespace(
+        spin_orbit=spin_orbit,
+        species_of_atom=['A', 'B', 'C'][:nat],
+        atom_of_projector=atom_of_projector,
+        D=None if spin_orbit else cplx(nproj, nproj),
+        D_so=cplx(2, 2, nproj, nproj) if spin_orbit else None,
+    )
+    c = cplx(nb, npol * npw_k)
+    kpg_k, kpg_kq = rng.standard_normal((npw_k, 3)), rng.standard_normal((npw_kq, 3))
+    beta_k, beta_kq = cplx(nproj, npw_k), cplx(nproj, npw_kq)
+    tau = rng.standard_normal((nat, 3))
+    ref = _nonlocal_reference(kb, c, kpg_k, kpg_kq, 1.7, beta_k, beta_kq)
+    new = nonlocal_perturbation(kb, c, kpg_k, kpg_kq, tau, 1.7, beta_k=beta_k, beta_kq=beta_kq)
+    scale = np.abs(ref).max()
+    assert new.shape == ref.shape
+    assert np.abs(new - ref).max() < 1e-13 * scale
+    assert not new[6:9].any()  # atom 2
+    base = cplx(*ref.shape)
+    added = nonlocal_perturbation(
+        kb, c, kpg_k, kpg_kq, tau, 1.7, beta_k=beta_k, beta_kq=beta_kq, add_to=base.copy()
+    )
+    assert np.abs(added - (base + ref)).max() < 1e-13 * scale
+    with pytest.raises(ValueError, match='add_to has shape'):
+        nonlocal_perturbation(
+            kb, c, kpg_k, kpg_kq, tau, 1.7, beta_k=beta_k, beta_kq=beta_kq, add_to=base[:, :2]
+        )

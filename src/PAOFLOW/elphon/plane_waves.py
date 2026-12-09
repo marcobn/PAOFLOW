@@ -16,18 +16,16 @@ transform carries the ``1/N`` factor.  Grid index ``[i, j, k]`` is the point
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from itertools import pairwise
 
 import numpy as np
 import scipy.fft
 from numpy.typing import NDArray
 from scipy.io import FortranFile
 
-from ..utils.parallel_resources import core_budget
+from ..utils.parallel_resources import core_budget, split_over_threads
 
 
 @dataclass(frozen=True)
@@ -277,7 +275,7 @@ def local_potential_on_sphere(
         for b0 in range(0, nbands, band_block):
             nb = min(band_block, nbands - b0)
             u = box[:nb]
-            _over_grid(pool, workers, npts, partial(_zero_columns, u))
+            split_over_threads(pool, workers, npts, partial(_zero_columns, u))
             u[:, src] = coefficients[b0 : b0 + nb]
             u_r = scipy.fft.ifftn(
                 u.reshape((nb,) + grid), axes=(1, 2, 3), workers=workers, norm='forward',
@@ -287,7 +285,7 @@ def local_potential_on_sphere(
                 nc = min(comp_block, ncomp - c0)
                 f = fields[:nc, :nb]
                 product = partial(_multiply_columns, pot[c0 : c0 + nc, None], u_r[None], f)
-                _over_grid(pool, workers, npts, product)
+                split_over_threads(pool, workers, npts, product)
                 spectrum = scipy.fft.fftn(
                     f.reshape((nc, nb) + grid), axes=(-3, -2, -1), workers=workers,
                     norm='forward', overwrite_x=True,
@@ -296,18 +294,8 @@ def local_potential_on_sphere(
     return out
 
 
-def _over_grid(
-    pool: ThreadPoolExecutor, workers: int, npts: int, task: Callable[[slice], object]
-) -> None:
-    """Run ``task(s)`` on ``workers`` contiguous slices ``s`` of the flattened grid, and wait."""
-    edges = np.linspace(0, npts, max(1, int(workers)) + 1).astype(int)
-    jobs = [pool.submit(task, slice(a, b)) for a, b in pairwise(edges) if b > a]
-    for job in jobs:
-        job.result()
-
-
 def _zero_columns(array: NDArray[np.complex128], cols: slice) -> None:
-    """``array[..., cols] = 0`` (one thread's share of :func:`_over_grid`)."""
+    """``array[..., cols] = 0`` (one thread's share of the grid)."""
     array[..., cols].fill(0.0)
 
 

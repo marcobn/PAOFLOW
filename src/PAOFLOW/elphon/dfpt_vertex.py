@@ -646,7 +646,7 @@ class CoarseVertexSetup:
         else:
             kpg_kq = kpg_kq + (kq_cart - kq_stored)
             beta_kq = self.kb.at(kpg_kq, self.tau_alat, self.tpiba)
-        dvpsi += nonlocal_perturbation(
+        nonlocal_perturbation(
             self.kb,
             c_k,
             k_plus_g_cart(blk_k, self.bg),
@@ -655,6 +655,7 @@ class CoarseVertexSetup:
             self.tpiba,
             beta_k=self.projectors(ik),
             beta_kq=beta_kq,
+            add_to=dvpsi,
         )
         return bra_contraction(c_kq, dvpsi)
 
