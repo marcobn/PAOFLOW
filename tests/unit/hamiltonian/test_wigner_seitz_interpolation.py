@@ -428,3 +428,36 @@ def test_pairs_route_needs_one_centre_per_orbital(tmp_path):
     arrays['kq'] = np.zeros((3, 2))
     with pytest.raises(ValueError, match='one centre per orbital'):
         bands_calc(p.data_controller, interpolation='wigner_seitz_pairs')
+
+
+def _pair_sum_over_the_union_of_cells(hrs, pairs, k_points):
+    """The pair sum as one table of every hopping over the union of the cells (the form before 8 Dec 2026)."""
+    nawf, nspin = hrs.shape[0], hrs.shape[-1]
+    gi, site = pairs.grid_index, pairs.site_of_orbital
+    weights = pairs.weights[:, site[:, None], site[None, :]]
+    table = np.moveaxis(hrs[:, :, gi[:, 0], gi[:, 1], gi[:, 2], :], 2, 0) * weights[..., None]
+    phases = np.exp(-2j * np.pi * (np.atleast_2d(k_points) @ pairs.cells.T))
+    hk = np.moveaxis((phases @ table.reshape(len(gi), -1)).reshape(-1, nawf, nawf, nspin), 0, 2)
+    if not np.iscomplex(k_points).any():
+        hk = 0.5 * (hk + np.conj(np.swapaxes(hk, 0, 1)))
+    return hk
+
+
+@pytest.mark.parametrize('name', ['fcc', 'triclinic'])
+def test_pair_sum_by_site_blocks_is_the_union_table_sum(name):
+    """Three sites with interleaved orbitals (site order != orbital order), two spins, real and complex k."""
+    grid = (4, 3, 5)
+    centres = np.array([[0.0, 0.0, 0.0], [0.25, 0.3, 0.1], [0.6, 0.55, 0.8]])
+    site_of = np.array([2, 0, 1, 0, 2, 1, 1])
+    hrs, _ = random_hrs(grid, nawf=len(site_of), nspin=2, seed=3)
+    pairs = wigner_seitz_pair_images(grid, LATTICES[name], centres[site_of])
+    rng = np.random.default_rng(7)
+    k_real = rng.uniform(-0.5, 0.5, (13, 3))
+    k_complex = k_real + 0.05j * rng.uniform(-1, 1, (13, 3))
+    for k_points in (k_real, k_complex):
+        for block_size in (4, 256):
+            assert np.allclose(
+                wigner_seitz_pair_hamiltonian_k(hrs, pairs, k_points, block_size=block_size),
+                _pair_sum_over_the_union_of_cells(hrs, pairs, k_points),
+                atol=1e-12,
+            )

@@ -455,8 +455,10 @@ def wigner_seitz_pair_hamiltonian_k(
         H_{ij}(\\mathbf k) = \\sum_{\\mathbf n} w^{IJ}_{\\mathbf n}\\, e^{-2\\pi i\\,\\mathbf k\\cdot\\mathbf n}\\,
             \\mathtt{HRs}_{ij}[\\mathbf n \\bmod N],
 
-    with ``I``, ``J`` the sites of ``i``, ``j``: one product of the phases of the union of the cells with the
-    hoppings weighted pair by pair.
+    with ``I``, ``J`` the sites of ``i``, ``j``. The sum runs site pair by site pair over the images of that pair
+    only (about ``N1 N2 N3`` cells, the cells of zero weight dropped), with its block of orbitals: the memory is the
+    output plus one block of ``n_images(I, J) x n_I x n_J x nspin`` hoppings, instead of a table of every
+    hopping over the union of the cells of all the pairs (gigabytes per MPI rank for a few hundred orbitals).
     """
     nawf, _, n1, n2, n3, nspin = hamiltonian_r.shape
     if (n1, n2, n3) != pair_images.grid_shape:
@@ -468,17 +470,32 @@ def wigner_seitz_pair_hamiltonian_k(
             f'HRs has {nawf} orbitals, the pair images {len(pair_images.site_of_orbital)} centres'
         )
     k_points = np.atleast_2d(np.asarray(k_crystal))
-    gi = pair_images.grid_index
+    nk = k_points.shape[0]
     site = pair_images.site_of_orbital
-    pair_weights = pair_images.weights[:, site[:, None], site[None, :]]  # (n_cells, nawf, nawf)
-    weighted_hoppings = np.moveaxis(hamiltonian_r[:, :, gi[:, 0], gi[:, 1], gi[:, 2], :], 2, 0)
-    weighted_hoppings = (weighted_hoppings * pair_weights[..., None]).reshape(len(gi), -1)
-    return _hermitian_hamiltonian_k(
-        _phase_sum(weighted_hoppings, pair_images.cells, k_points, block_size),
-        nawf,
-        nspin,
-        k_points,
-    )
+    n_sites = pair_images.weights.shape[1]
+    orbitals_of_site = [np.flatnonzero(site == s) for s in range(n_sites)]
+    phase_sum = np.zeros((nk, nawf, nawf, nspin), dtype=complex)
+    for site_i, rows in enumerate(orbitals_of_site):
+        if rows.size == 0:
+            continue
+        for site_j, columns in enumerate(orbitals_of_site):
+            if columns.size == 0:
+                continue
+            kept = np.flatnonzero(pair_images.weights[:, site_i, site_j] > 0.0)
+            gi = pair_images.grid_index[kept]
+            # (n_kept, n_I, n_J, nspin): the hoppings of the block at the images of the pair, weighted
+            block = hamiltonian_r[
+                rows[None, :, None], columns[None, None, :], gi[:, 0, None, None],
+                gi[:, 1, None, None], gi[:, 2, None, None], :
+            ]
+            block = block * pair_images.weights[kept, site_i, site_j][:, None, None, None]
+            block_sum = _phase_sum(
+                block.reshape(len(kept), -1), pair_images.cells[kept], k_points, block_size
+            )
+            phase_sum[:, rows[:, None], columns[None, :], :] = block_sum.reshape(
+                nk, rows.size, columns.size, nspin
+            )
+    return _hermitian_hamiltonian_k(phase_sum.reshape(nk, -1), nawf, nspin, k_points)
 
 
 def orbital_centres_for_pairs(data_controller: DataController) -> NDArray[np.float64]:
