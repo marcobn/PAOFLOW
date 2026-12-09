@@ -4,7 +4,10 @@ Building ``g(R_e, R_p)`` (:func:`~PAOFLOW.elphon.do_pao_eph_dense_q.prepare_dens
 depends only on the coarse coupling, the grids, the masses and the PAO basis, not on the
 dense grids, temperatures or properties computed afterwards.  With ``cache_dir`` the array
 is written once (``g_ReRp_<key>.npy`` plus a ``<key>.json`` provenance file) and later
-runs fill the shared window from disk.  The key hashes the coupling files (names and
+runs fill the shared window from disk.  While a ``source='dfpt'`` build runs, every
+finished coarse q-cell is also written under ``g_ReRp_<key>.partial/`` and read back by a
+rerun of the same build, so a killed job resumes; the cells are deleted once the entry is
+complete.  The key hashes the coupling files (names and
 sizes), the grids, the masses, the shape of the projections and a caller-supplied
 ``cache_tag`` that identifies the PAO basis (:func:`basis_tag`); the values of the
 projections are not hashed because they are not reproducible across machines at the
@@ -168,3 +171,76 @@ def store_dense_vertex(
             indent=1,
         )
     return path
+
+
+# --- per-q checkpoint of a build in progress ---------------------------------- #
+# A long build (hours per coarse q on large cells) keeps each finished q-cell
+# g_q(R_e) on disk next to the cache entry it will become, so that a run killed
+# before the end (node failure, wall time) resumes from the cells already done.
+# The cells live under the key of the finished entry: a different basis, grid,
+# coupling set or storage precision never reuses them.
+
+
+def partial_cells_dir(cache_dir: str, key: str) -> str:
+    """Directory of the per-q cells of the build of ``key``."""
+    return os.path.join(cache_dir, 'g_ReRp_%s.partial' % key)
+
+
+def _partial_cell_path(cache_dir: str, key: str, label: Sequence[int]) -> str:
+    return os.path.join(
+        partial_cells_dir(cache_dir, key), 'q_%d_%d_%d.npy' % tuple(int(x) for x in label)
+    )
+
+
+def store_partial_cell(cache_dir: str, key: str, label: Sequence[int], cell: NDArray) -> str:
+    """Write the finished q-cell ``g_q(R_e)`` of coarse-grid label ``label`` atomically.
+
+    Parameters
+    ----------
+    cache_dir, key : str
+        Cache directory and key of the entry under construction.
+    label : sequence of int
+        Integer label of the coarse q on the coarse grid.
+    cell : ndarray ``(nawf, nawf, ncart, n1, n2, n3)``
+        The cell as stored in the shared window (its storage precision).
+
+    Returns
+    -------
+    str
+        Path of the cell file.
+    """
+    os.makedirs(partial_cells_dir(cache_dir, key), exist_ok=True)
+    path = _partial_cell_path(cache_dir, key, label)
+    tmp = path[: -len('.npy')] + '.tmp.npy'
+    np.save(tmp, cell)
+    os.replace(tmp, path)
+    return path
+
+
+def load_partial_cell(cache_dir: str, key: str, label: Sequence[int], cell: NDArray) -> bool:
+    """Fill ``cell`` from the checkpoint of ``label``; ``False`` when there is none.
+
+    Raises
+    ------
+    ValueError
+        If the stored cell has another shape or precision than ``cell``.
+    """
+    path = _partial_cell_path(cache_dir, key, label)
+    if not os.path.exists(path):
+        return False
+    src = np.load(path, mmap_mode='r')
+    if src.shape != cell.shape or src.dtype != cell.dtype:
+        raise ValueError(
+            'checkpoint %s is %s %s, expected %s %s'
+            % (path, src.shape, src.dtype, cell.shape, cell.dtype)
+        )
+    cell[...] = src
+    del src
+    return True
+
+
+def remove_partial_cells(cache_dir: str, key: str) -> None:
+    """Delete the per-q cells of ``key`` (once the finished entry is on disk)."""
+    import shutil
+
+    shutil.rmtree(partial_cells_dir(cache_dir, key), ignore_errors=True)
