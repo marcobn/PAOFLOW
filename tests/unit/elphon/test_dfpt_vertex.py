@@ -6,6 +6,7 @@ import pytest
 from PAOFLOW.elphon.dfpt_io import SpaceGroup
 from PAOFLOW.elphon.dfpt_vertex import (
     StarMember,
+    bra_contraction,
     cartesian_perturbation_potentials,
     rotate_periodic_field,
     star_members,
@@ -174,3 +175,14 @@ def test_cartesian_perturbation_potentials_identity_time_reversal_and_umklapp():
     )
     direct = direct * np.exp(-2j * np.pi * (x @ member.umklapp.astype(float)))[None]
     assert np.allclose(out_rot, direct)
+
+
+def test_bra_contraction_matches_einsum():
+    """The single matrix product of matrix_elements equals the einsum it replaces (rectangular shapes)."""
+    rng = np.random.default_rng(5)
+    bra = rng.standard_normal((5, 23)) + 1j * rng.standard_normal((5, 23))
+    kets = rng.standard_normal((4, 3, 23)) + 1j * rng.standard_normal((4, 3, 23))
+    ref = np.einsum('mG,cnG->cmn', np.conj(bra), kets)
+    out = bra_contraction(bra, kets)
+    assert out.shape == (4, 5, 3)
+    assert np.abs(out - ref).max() < 1e-13 * np.abs(ref).max()
