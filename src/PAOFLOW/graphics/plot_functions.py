@@ -188,6 +188,7 @@ def plot_bands(
     labels: Sequence[str | None] | None = None,
     legend: bool = True,
     show: bool = True,
+    ax: plt.Axes | None = None,
 ) -> plt.Axes:
     """Plot one or more band structures for comparison.
 
@@ -214,6 +215,9 @@ def plot_bands(
     show : bool, optional
         Call ``plt.show()`` (default ``True``). With ``False`` the figure stays
         open, so that more data can be drawn on the returned axes.
+    ax : matplotlib.axes.Axes or None, optional
+        Draw into this axis, for example one panel of a larger figure, instead
+        of a new figure; ``title`` then becomes the title of the axis.
 
     Returns
     -------
@@ -254,12 +258,13 @@ def plot_bands(
     if labels is None:
         labels = [None] * n_sets
 
-    fig = plt.figure()
-
     tit = 'Band Structure' if title is None else title
-    fig.suptitle(tit)
-
-    ax = fig.add_subplot(111)
+    if ax is None:
+        fig = plt.figure()
+        fig.suptitle(tit)
+        ax = fig.add_subplot(111)
+    elif tit:
+        ax.set_title(tit)
 
     for idx, (bset, c, lbl) in enumerate(zip(bands_list, cols, labels)):
         for j, b in enumerate(bset):

@@ -246,7 +246,7 @@ With $k_g$ in $\text{Å}^{-1}$, $B_0 = 1.03\times10^{5}\,k_g^2$ T. A gap of $0.0
 
 ### Resolution of the k-mesh
 
-The k-mesh of the band files, not $N_\mathrm{int}$, limits the accuracy of the areas. The Lagrange interpolation reproduces the bands between the mesh points only where they are smooth on the scale of the mesh spacing. A pocket a few mesh spacings across, a neck, or a region near a band crossing therefore needs a denser mesh from `interpolated_hamiltonian()`. The Fourier interpolation of the PAO Hamiltonian provides that mesh at the cost of the diagonalisation (see [Fourier interpolation](pao-hamiltonian.md#fourier-interpolation)).
+The k-mesh of the band files, not $N_\mathrm{int}$, limits the accuracy of the areas. The Lagrange interpolation reproduces the bands between the mesh points only where they are smooth on the scale of the mesh spacing. A pocket a few mesh spacings across, a neck, or a region near a band crossing therefore needs a denser mesh from `interpolated_hamiltonian()`. The Fourier interpolation of the PAO Hamiltonian provides that mesh at the cost of the diagonalisation (see [Fourier interpolation](fourier-interpolation.md#fourier-interpolation)).
 
 $N_\mathrm{int}$ then sets the spacing $\Delta k$ of the slices. The smallest resolved orbit has the area $2\Delta k^2$, and the extremal area carries the error of [Extremum detection](#extremum-detection).
 

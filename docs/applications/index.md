@@ -8,6 +8,7 @@ PAOFLOW has enabled research across a broad range of physical phenomena — from
 
 paoflow-in-action
 references
+../benchmarks/index
 ```
 
 ::::{grid} 1 2 2 2
@@ -31,6 +32,16 @@ A gallery of representative results from published research that used PAOFLOW to
 {octicon}`book;1.6em;sd-text-muted` **Other Work**
 
 Publications that have used PAOFLOW in their scientific work.
+:::
+
+:::{grid-item-card}
+:link: ../benchmarks/index
+:link-type: doc
+:class-card: landing-card
+
+{octicon}`checklist;1.6em;sd-text-muted` **Benchmarks**
+
+PAOFLOW results next to those of other codes on the same DFT calculation: where they agree, where they differ and why.
 :::
 
 ::::

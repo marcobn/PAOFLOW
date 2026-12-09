@@ -1,0 +1,14 @@
+ &inputcond
+    outdir = './'
+    prefixl = 'al5'
+    prefixs = 'al5'
+    tran_file = 'trans.al5_tight'
+    ikind = 1
+    energy0 = 2.0
+    denergy = -0.2
+    ewind = 4.0
+    epsproj = 1.d-5
+ /
+    1
+    0.0 0.0 1.0
+    46

@@ -20,3 +20,16 @@ def test_plot_bands_returns_open_axes(tmp_path):
     assert len(ax.get_lines()) == 2
     ax.scatter([5], [1.0])
     plt.close(ax.figure)
+
+
+def test_plot_bands_draws_into_given_axis(tmp_path):
+    """With ax, the bands go into that panel of an existing figure, which keeps its other panels."""
+    bands = tmp_path / 'bands_0.dat'
+    k = np.arange(11)
+    np.savetxt(bands, np.column_stack([k, np.sin(k / 3)]))
+    fig, (top, bottom) = plt.subplots(2, 1)
+    ax = GPAO.GPAO().plot_bands(str(bands), title='', ax=top, show=False)
+    assert ax is top
+    assert len(top.get_lines()) == 1 and len(bottom.get_lines()) == 0
+    assert len(fig.axes) == 2 and fig._suptitle is None
+    plt.close(fig)

@@ -1,0 +1,10 @@
+{
+ "al": {
+  "file": "al-v1.tar.gz",
+  "sha256": "4a6320c8c817b764a7368c9468281191fffb36be0b7ed0eaf8cd446280c78c77"
+ },
+ "si": {
+  "file": "si-v1.tar.gz",
+  "sha256": "67623cbce8faf1d57a1b8b37e2cd47a6a1878b4065010678ef5fc4790a765bb3"
+ }
+}

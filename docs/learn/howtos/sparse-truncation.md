@@ -39,7 +39,7 @@ To see which hoppings a truncation can drop, plot them against bond length. `sav
 
 Each point is one element $|H_{\alpha\beta}(\mathbf{R})|$ of the full Si Hamiltonian. The points fall in columns, one per neighbour shell: a shell is the set of bonds of one length. Within a column the elements spread over several orders of magnitude, because each couples a different pair of orbitals.
 
-The hoppings decay with bond length, but slowly. The nearest neighbours, at 4.59 Bohr, reach 1.27 eV, and hoppings of $3.7\times10^{-3}$ eV remain beyond 30 Bohr. The decay is slow because $H(\mathbf{R})$ is the Fourier transform of the PAO Hamiltonian on the DFT grid, not a maximally localised model ([Decay of the hoppings](../theory/pao-hamiltonian.md#decay-of-the-hoppings)).
+The hoppings decay with bond length, but slowly. The nearest neighbours, at 4.59 Bohr, reach 1.27 eV, and hoppings of $3.7\times10^{-3}$ eV remain beyond 30 Bohr. The decay is slow because $H(\mathbf{R})$ is the Fourier transform of the PAO Hamiltonian on the DFT grid, not a maximally localised model ([Decay of the hoppings](../theory/fourier-interpolation.md#decay-of-the-hoppings)).
 
 A truncation is a line in this figure. A cut by bond length is a vertical line, which keeps or drops whole columns. A cut by size is a horizontal line, which keeps the large elements of every column. The two keep different hoppings.
 

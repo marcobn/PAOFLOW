@@ -1,15 +1,14 @@
 # The PAO Hamiltonian from projected Kohn–Sham states
 
-This page derives the tight-binding Hamiltonian from which PAOFLOW computes every property of a DFT calculation. The Kohn–Sham states are projected onto a basis of pseudo-atomic orbitals (PAOs), and their projectability decides which states the basis can represent. From the states it keeps, PAOFLOW builds the Hamiltonian at the k-points of the DFT run, Fourier transforms it to real space, and interpolates it back to arbitrary k. Each step is evaluated by one method:
+This page derives the tight-binding Hamiltonian from which PAOFLOW computes every property of a DFT calculation. The Kohn–Sham states are projected onto a basis of pseudo-atomic orbitals (PAOs), and their projectability decides which states the basis can represent. From the states it keeps, PAOFLOW builds the Hamiltonian at the k-points of the DFT run. Each step is evaluated by one method:
 
 | Step | Method |
 | --- | --- |
 | Projection onto the PAOs | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.read_atomic_proj_QE` or {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.projections` |
 | Projectability, kept bands and PAO shift | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.projectability` |
-| Hamiltonian at the DFT k-points and in real space | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.pao_hamiltonian` |
-| Fourier interpolation on a path or a mesh | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.bands`, {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.interpolated_hamiltonian` |
+| Hamiltonian at the DFT k-points | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.pao_hamiltonian` |
 
-The other theory pages start from the interpolated Hamiltonian $\tilde H(\mathbf{k})$ built here.
+Its Fourier transform to real space and its interpolation back to arbitrary k are on [Fourier interpolation of the PAO Hamiltonian](fourier-interpolation.md), and the other theory pages start from the interpolated Hamiltonian $\tilde H(\mathbf{k})$ built there.
 
 ## Pseudo-atomic orbitals and their overlap
 
@@ -173,75 +172,13 @@ $$
 
 where the unitary matrix $D$ combines three parts: the rotation matrices of the angular parts of the orbitals, the permutation of the atoms that $\mathcal{S}$ maps onto each other, and the Bloch phase of the lattice vector that brings each image atom back into the home cell. Time reversal relates $\tilde H(-\mathbf{k})$ to the complex conjugate of $\tilde H(\mathbf{k})$ in the same way. The full grid therefore carries the symmetry of the crystal. An error of the construction at one wedge point is copied to all its images. The argument `expand_wedge` controls this step. A run without symmetry reduction already holds the full grid.
 
-## The real-space Hamiltonian
-
-The real-space Hamiltonian is the discrete Fourier transform of $\tilde H(\mathbf{k})$ over the $N_k = N_1 N_2 N_3$ points of the $\Gamma$-centred DFT grid:
-
-$$
-H_{\alpha\beta}(\mathbf{R}) = \frac{1}{N_k} \sum_{\mathbf{k}} e^{-i\mathbf{k}\cdot\mathbf{R}}\, \tilde H_{\alpha\beta}(\mathbf{k}) ,
-$$
-
-for the $N_k$ lattice vectors $\mathbf{R} = n_1\mathbf{a}_1 + n_2\mathbf{a}_2 + n_3\mathbf{a}_3$ with $-\lfloor N_i/2\rfloor \le n_i \le \lceil N_i/2\rceil - 1$. These lattice vectors form a box centred on the origin. With the Bloch sums above, translation invariance gives $\langle\phi_{\alpha\mathbf{k}}|\hat H|\phi_{\beta\mathbf{k}}\rangle = \sum_\mathbf{R} e^{i\mathbf{k}\cdot\mathbf{R}}\langle\phi_{\alpha,\mathbf{0}}|\hat H|\phi_{\beta,\mathbf{R}}\rangle$. $H_{\alpha\beta}(\mathbf{R})$ is therefore the hopping from orbital $\beta$ in the cell at $\mathbf{R}$ to orbital $\alpha$ in the home cell, and $H(\mathbf{R})$ is an *ab initio* tight-binding model. Hermiticity of $\tilde H(\mathbf{k})$ gives $H(-\mathbf{R}) = H(\mathbf{R})^\dagger$.
-
-### Aliasing
-
-The construction above defines $\tilde H(\mathbf{k})$ at every $\mathbf{k}$, but the grid samples it at $N_k$ points only. The transform therefore returns a folded version of its true Fourier coefficients. To see how, write $\tilde H(\mathbf{k}) = \sum_{\mathbf{R}'} e^{i\mathbf{k}\cdot\mathbf{R}'} H^\infty(\mathbf{R}')$, with the sum over the whole lattice. Inserting this into the transform and using $N_k^{-1}\sum_\mathbf{k} e^{i\mathbf{k}\cdot(\mathbf{R}'-\mathbf{R})} = \sum_\mathbf{T} \delta_{\mathbf{R}',\mathbf{R}+\mathbf{T}}$, where $\mathbf{T} = m_1N_1\mathbf{a}_1 + m_2N_2\mathbf{a}_2 + m_3N_3\mathbf{a}_3$ runs over the lattice of the supercell, gives
-
-$$
-H(\mathbf{R}) = \sum_{\mathbf{T}} H^\infty(\mathbf{R} + \mathbf{T}) .
-$$
-
-Each element is the true hopping plus the hoppings to all periodic images of the Born–von Kármán supercell. $H(\mathbf{R})$ is a faithful tight-binding model when $H^\infty$ is negligible outside the box, that is, when the hoppings have decayed within half the supercell in each direction.
-
-### Decay of the hoppings
-
-How fast $H^\infty(\mathbf{R})$ decays is set by how smooth $\tilde H(\mathbf{k})$ is as a function of $\mathbf{k}$. Suppose $\tilde H(\mathbf{k})$ and its derivatives up to order $m-1$ are continuous and periodic. Integrating the Fourier integral by parts $m$ times then moves $m$ factors of $1/|\mathbf{R}|$ in front, and the hoppings decay at least as $|\mathbf{R}|^{-m}$. If $\tilde H(\mathbf{k})$ is analytic, they decay exponentially.
-
-The physical reason for a fast decay is locality. The Kohn–Sham Hamiltonian is a local operator, and its matrix elements between orbitals centred on distant atoms fall off with their overlap. The PAO construction keeps this locality as long as the kept subspace varies smoothly with $\mathbf{k}$. It breaks it wherever the kept set changes:
-
-- where a kept band crosses $\eta$ and is dropped;
-- where the projectability of a kept state crosses half of `pthr`;
-- where band $N_b$ is entangled with band $N_b + 1$, so that the lowest $N_b$ bands change character abruptly.
-
-At such points $\tilde H(\mathbf{k})$ has a kink or a jump. The hoppings then acquire a power-law tail, and the tail folds back into the box as aliasing. The bands most affected are those near the change, which the automatic shift places at the top of the window.
-
-## Fourier interpolation
-
-The inverse transform evaluated at an arbitrary $\mathbf{k}$,
-
-$$
-\tilde H(\mathbf{k}) = \sum_{\mathbf{R}} e^{i\mathbf{k}\cdot\mathbf{R}}\, H(\mathbf{R}) ,
-$$
-
-with the sum over the box of lattice vectors, gives the PAO Hamiltonian between the grid points. Its eigenvalues $\varepsilon_{n\mathbf{k}}$ are the interpolated bands, and each k-point costs one $n_\mathrm{awf}\times n_\mathrm{awf}$ diagonalisation. Of its $n_\mathrm{awf}$ bands, those below $\eta$ follow the DFT bands.
-
-### Exactness on the DFT grid
-
-At a point $\mathbf{k}'$ of the DFT grid, inserting the forward transform gives $\sum_\mathbf{R} e^{i\mathbf{k}'\cdot\mathbf{R}} N_k^{-1}\sum_\mathbf{k} e^{-i\mathbf{k}\cdot\mathbf{R}}\tilde H(\mathbf{k}) = \tilde H(\mathbf{k}')$, because $N_k^{-1}\sum_\mathbf{R} e^{i(\mathbf{k}'-\mathbf{k})\cdot\mathbf{R}} = \delta_{\mathbf{k}\mathbf{k}'}$ on the grid. The interpolation thus returns the Hamiltonian it was built from, to rounding error, whatever the grid size and however slowly the hoppings decay.
-
-Agreement between the PAO bands and the DFT eigenvalues at the grid points therefore tests the construction of the Hamiltonian (see [Accuracy at the DFT k-points](#accuracy-at-the-dft-k-points)), not the interpolation. The interpolation error lives between the grid points, and it is the [aliasing](#aliasing) of the real-space Hamiltonian: the hoppings beyond the box are missing, and those folded into it carry the wrong phase. To measure it, compare with a DFT band calculation at k-points off the grid, or repeat the calculation on a denser DFT grid.
-
-### Paths and meshes
-
-PAOFLOW evaluates the sum in two ways:
-
-| | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.bands` | {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.interpolated_hamiltonian` |
-| --- | --- | --- |
-| k-points | the points of a path | a mesh of $M_1\times M_2\times M_3$ points, $N_\mathrm{mesh} = M_1M_2M_3$, with $M_i = 2N_i$ unless you set `nfft1`, `nfft2` and `nfft3` |
-| Evaluation | the sum, directly at each point | $H(\mathbf{R})$ placed in a box of $M_1\times M_2\times M_3$ lattice vectors, filled with zeros outside the original one, then a fast Fourier transform |
-| A coefficient on a face of the box, for even $N_i$ | kept at $n_i = -N_i/2$ | split equally between $n_i = -N_i/2$ and $n_i = +N_i/2$ |
-
-The zeros of the mesh route add no information: the mesh samples the same interpolation more densely.
-
-The two routes differ only in the last row. A lattice vector on the face $n_i = -N_i/2$ of the box and its image at $n_i = +N_i/2$ differ by the supercell vector $N_i\mathbf{a}_i$. On the DFT grid their phases are equal, so the grid cannot tell which of the two the coefficient belongs to. Splitting it equally keeps $\tilde H(\mathbf{k})$ Hermitian between grid points. Both routes agree on the DFT grid. Between grid points they differ by an amount set by the hoppings on the faces of the box, the same quantity that measures the aliasing. A visible difference between the band structure and the mesh eigenvalues therefore means that the DFT grid is too coarse for the range of the hoppings.
-
 ## What limits the PAO Hamiltonian
 
 The PAO bands reproduce the DFT calculation, with its exchange–correlation functional and its band gap, and not the experiment. On top of the Kohn–Sham eigenvalues it starts from, three independent choices set the accuracy of $\tilde H(\mathbf{k})$:
 
 | Choice | What it sets | Price of improving it |
 | --- | --- | --- |
-| DFT grid | The box of lattice vectors, and with it the aliasing error between grid points | A denser DFT calculation |
+| DFT grid | The box of lattice vectors, and with it the [aliasing](fourier-interpolation.md#aliasing) error between grid points | A denser DFT calculation |
 | `pthr` | The kept bands and $\eta$, the top of the energy window that the Hamiltonian represents | A lower `pthr` keeps more bands and raises $\eta$, but the projected states overlap more, and the eigenvalue errors at the DFT k-points grow as $(1-p)^2$ |
 | Basis | The number of bands, $n_\mathrm{awf}$, and their projectability | Every later step costs more: the memory of the interpolated mesh grows as $N_\mathrm{mesh}\, n_\mathrm{awf}^2$ and each diagonalisation as $n_\mathrm{awf}^3$ |
 
@@ -253,9 +190,8 @@ Adding shells, such as empty $d$ orbitals or the shells of the extended preset o
 
 ## Used in
 
-- [Band structure and density of states of silicon](../tutorials/tutorial01.ipynb): the projections, projectability, PAO shift and $H(\mathbf{R})$ of bulk Si, its bands, and their interpolation onto a $24\times24\times24$ mesh.
+- [Band structure and density of states of silicon](../tutorials/tutorial01.ipynb): the projections, projectability and PAO shift of bulk Si.
 - [How to choose the projections onto the PAO basis](../howtos/projections.md): the projectability, kept bands and PAO shift of each basis of Si, from `projwfc.x` to the `extended` preset.
-- [How to choose the truncation of the sparse Hamiltonian](../howtos/sparse-truncation.md): how fast the hoppings decay.
 - [How to choose which states the sparse backend solves](../howtos/sparse-states.md): the cap the PAO shift puts on the solved states.
 
 ## References

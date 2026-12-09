@@ -12,13 +12,13 @@ How one k-point is solved is described in [The eigensolver of the sparse backend
 
 ## The Hamiltonian as a list of hoppings
 
-The sparse backend stores $H_{\alpha\beta}(\mathbf{R})$, the hopping from orbital $\beta$ in the cell at $\mathbf{R}$ to orbital $\alpha$ in the home cell ([The real-space Hamiltonian](pao-hamiltonian.md#the-real-space-hamiltonian)), as a list of its elements. At each k-point it evaluates the Fourier sum over the kept elements $\mathcal{K}$,
+The sparse backend stores $H_{\alpha\beta}(\mathbf{R})$, the hopping from orbital $\beta$ in the cell at $\mathbf{R}$ to orbital $\alpha$ in the home cell ([The real-space Hamiltonian](fourier-interpolation.md#the-real-space-hamiltonian)), as a list of its elements. At each k-point it evaluates the Fourier sum over the kept elements $\mathcal{K}$,
 
 $$
 \tilde H^{c}_{\alpha\beta}(\mathbf{k}) = \sum_{\mathbf{R}\,:\,(\alpha,\beta,\mathbf{R})\in\mathcal{K}} e^{i\mathbf{k}\cdot\mathbf{R}}\, H_{\alpha\beta}(\mathbf{R}) ,
 $$
 
-which is the [Fourier interpolation](pao-hamiltonian.md#fourier-interpolation) of the truncated Hamiltonian at any $\mathbf{k}$, on a path and on a mesh alike. A coefficient on a face of the box of lattice vectors is split equally between its two images, as in {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.interpolated_hamiltonian` ([Paths and meshes](pao-hamiltonian.md#paths-and-meshes)). Band paths on the sparse backend therefore follow the mesh form. Between grid points they differ from the dense band path by the size of the face hoppings.
+which is the [Fourier interpolation](fourier-interpolation.md#fourier-interpolation) of the truncated Hamiltonian at any $\mathbf{k}$, on a path and on a mesh alike. A coefficient on a face of the box of lattice vectors is split equally between its two images, as in {py:meth}`~PAOFLOW.PAOFLOW.PAOFLOW.interpolated_hamiltonian` ([Paths and meshes](fourier-interpolation.md#paths-and-meshes)). Band paths on the sparse backend therefore follow the mesh form. Between grid points they differ from the dense band path by the size of the face hoppings.
 
 The list pays off through locality. A dense $H(\mathbf{R})$ holds $n_\mathrm{awf}^2$ elements on each of the $N_k$ lattice vectors of the box. A list truncated at a bond length $r_c$ holds, for each orbital, only the orbitals within $r_c$ of it. That number does not depend on the size of the cell. The list therefore grows linearly with the number of atoms, while the dense array grows quadratically.
 
@@ -58,7 +58,7 @@ $$
 
 The shift is linear in the dropped hoppings, weighted by the orbital character of the state and by the Bloch phases. It therefore differs between bands and k-points, and takes both signs. Summed over all bands it is $-\mathrm{Tr}\,\Delta\tilde H(\mathbf{k})$. The average of this trace over the Brillouin zone keeps only the on-site terms $\mathbf{R} = \mathbf{0}$, which a cutoff never drops. Integrated quantities such as the DOS thus average shifts of opposite sign, and hide much of the error of single bands. Judge a truncation on the bands near the energies your property uses.
 
-The size of the shifts is set by the decay of the hoppings ([Decay of the hoppings](pao-hamiltonian.md#decay-of-the-hoppings)). With an exponential decay, the error falls exponentially with $r_c$. With a power-law tail, $|H(\mathbf{R})| \sim |\mathbf{R}|^{-m}$, it falls much more slowly. The number of bonds in a shell at distance $d$ grows as $d^2$, so the summed magnitude of the dropped hoppings falls only as $r_c^{3-m}$.
+The size of the shifts is set by the decay of the hoppings ([Decay of the hoppings](fourier-interpolation.md#decay-of-the-hoppings)). With an exponential decay, the error falls exponentially with $r_c$. With a power-law tail, $|H(\mathbf{R})| \sim |\mathbf{R}|^{-m}$, it falls much more slowly. The number of bonds in a shell at distance $d$ grows as $d^2$, so the summed magnitude of the dropped hoppings falls only as $r_c^{3-m}$.
 
 The error also need not fall steadily as shells are added, because each shell enters $\delta\varepsilon_{n\mathbf{k}}$ with its own phases and signs. A larger cutoff can move a band further than a smaller one. Compare several cutoffs before you accept one.
 
@@ -76,7 +76,7 @@ The second step carries the bound over to the bands. By the min–max characteri
 
 ### The range limit of the DFT grid
 
-A cutoff has meaning only where the box of lattice vectors represents each bond by one element. $H(\mathbf{R})$ on the box sums the true hoppings over all images of the Born–von Kármán supercell ([Aliasing](pao-hamiltonian.md#aliasing)). The range is therefore limited by the inradius of that supercell, half its smallest interplanar spacing. Two kinds of bond break this one-to-one representation:
+A cutoff has meaning only where the box of lattice vectors represents each bond by one element. $H(\mathbf{R})$ on the box sums the true hoppings over all images of the Born–von Kármán supercell ([Aliasing](fourier-interpolation.md#aliasing)). The range is therefore limited by the inradius of that supercell, half its smallest interplanar spacing. Two kinds of bond break this one-to-one representation:
 
 - A bond longer than the inradius shares its element with a shorter image, and has no length of its own.
 - A bond within $|\boldsymbol{\tau}_\alpha - \boldsymbol{\tau}_\beta|$ below the inradius can be stored at an image that is not its shortest, so members of one shell sit at lattice vectors of different length.
