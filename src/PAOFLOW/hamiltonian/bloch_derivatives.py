@@ -79,8 +79,9 @@ def bloch_terms_from_HRs(
     orbital_positions_cryst: NDArray[np.float64] | None = None,
     ispin: int = 0,
     hopping_cutoff: float | None = None,
+    interpolation: str | None = None,
 ) -> BlochTerms:
-    """Wigner-Seitz real-space terms of ``HRs`` for :func:`hamiltonian_derivatives_block`.
+    """Real-space terms of ``HRs`` for :func:`hamiltonian_derivatives_block`.
 
     Parameters
     ----------
@@ -97,16 +98,52 @@ def bloch_terms_from_HRs(
         Spin channel.
     hopping_cutoff : float, optional
         Drop the cells whose largest weighted ``|H(n)|`` is below this value (eV).
+    interpolation : {None, 'zero_padding', 'wigner_seitz', 'wigner_seitz_pairs'}, optional
+        Lattice vectors of the grid indices of ``HRs`` off the DFT mesh. ``None`` (default):
+        pair-resolved Wigner-Seitz cells with ``orbital_positions_cryst``, cell-based ones without
+        (:func:`PAOFLOW.elphon.elph_bloch._ws_lattice_pairs`, ``_ws_lattice``). The names are those
+        of :meth:`PAOFLOW.PAOFLOW.PAOFLOW.interpolated_hamiltonian`, whose bands these terms then
+        reproduce: ``'zero_padding'`` (:func:`PAOFLOW.hamiltonian.wigner_seitz.zero_padding_images`)
+        and ``'wigner_seitz'`` (:func:`PAOFLOW.hamiltonian.wigner_seitz.wigner_seitz_images`) are
+        cell-based; ``'wigner_seitz_pairs'`` is the pair-resolved choice and needs
+        ``orbital_positions_cryst``.
 
     Returns
     -------
     BlochTerms
+
+    Raises
+    ------
+    ValueError
+        For an unknown ``interpolation``, or ``'wigner_seitz_pairs'`` without orbital positions.
     """
     H = np.asarray(HRs)[:, :, :, :, :, ispin]
     nawf = H.shape[0]
     ng = H.shape[2:5]
     at = np.asarray(a_vectors, dtype=float)
-    if orbital_positions_cryst is None:
+    if interpolation not in (None, 'zero_padding', 'wigner_seitz', 'wigner_seitz_pairs'):
+        raise ValueError(
+            "interpolation must be None, 'zero_padding', 'wigner_seitz' or 'wigner_seitz_pairs', "
+            'not %r' % (interpolation,)
+        )
+    if interpolation == 'wigner_seitz_pairs' and orbital_positions_cryst is None:
+        raise ValueError("interpolation='wigner_seitz_pairs' needs the orbital positions")
+    if interpolation in ('zero_padding', 'wigner_seitz'):
+        from .wigner_seitz import wigner_seitz_images, zero_padding_images
+
+        images = (
+            zero_padding_images(ng)
+            if interpolation == 'zero_padding'
+            else wigner_seitz_images(ng, at)
+        )
+        cells, grid_index = images.cells, images.grid_index
+        Hn = np.transpose(H[:, :, grid_index[:, 0], grid_index[:, 1], grid_index[:, 2]], (2, 0, 1))
+        Hn = Hn * images.weights[:, None, None]
+        separation = np.zeros((3, nawf, nawf))
+        if orbital_positions_cryst is not None:
+            tau_cart = float(alat) * (np.asarray(orbital_positions_cryst, dtype=float) @ at)
+            separation = np.transpose(tau_cart[None, :, :] - tau_cart[:, None, :], (2, 0, 1))
+    elif orbital_positions_cryst is None:
         cells, weights, grid_index = _ws_lattice(ng, at)
         Hn = np.transpose(H[:, :, grid_index[:, 0], grid_index[:, 1], grid_index[:, 2]], (2, 0, 1))
         Hn = Hn * weights[:, None, None]

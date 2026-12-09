@@ -34,11 +34,17 @@ Each subpackage serves the workflow of the same name in the repository folder
   watching computational campaigns on several machines (``Machine``,
   ``Campaign``, pw.x output and log parsing, preflight checks, findings with
   an authority, the background watcher).
+* :mod:`PAOFLOW.agentic.orbital_magnetization` -- ``agentic/orbital_magnetization/``:
+  the orbital magnetization of magnetic crystals and Chern insulators (modern
+  theory, atom-centred and inter-site parts) vs the gyromagnetic ratio, FMR,
+  XMCD and the Středa slope (``MagnetizationModel``, ``measurements``, the run
+  helpers ``occupied_spin_moment``, ``atom_spin_moments``, ``write_run_record``).
 
-The last four reuse the data toolkit of :mod:`PAOFLOW.agentic.thermo_optics`
-(datasets with provenance, units, PDF/raster ingestion and digitising, metrics,
-publication plots) and open electron-phonon system folders
-(``examples/cases/<system>_elphon`` layout) through ``from_system``.
+The transport, superconductivity, ARPES and non-linear optics packages reuse the
+data toolkit of :mod:`PAOFLOW.agentic.thermo_optics` (datasets with provenance,
+units, PDF/raster ingestion and digitising, metrics, publication plots) and open
+electron-phonon system folders (``examples/cases/<system>_elphon`` layout)
+through ``from_system``; the orbital-magnetization workflow reuses the toolkit.
 
 The modules are ordinary library code and can be used without an agent.
 """

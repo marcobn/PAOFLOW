@@ -760,6 +760,25 @@ of the conduction electrons and the valence holes solved in logarithms, exact in
 insulator gets its intrinsic level. It refuses an electron count that the bands at the DFT level do not hold
 (semicore shells of the DFT valence outside the basis: pass `nelec`).
 
+**Which bands the count holds (8 Dec 2026).** By default, before interpolation, `charge_neutral_fermi_level`
+counts the pair-resolved Wigner–Seitz sums of `HRs` (`bloch_terms_from_HRs`). These are the bands of
+`nonlinear_optics` and `coupled_optical_response`, whose `'neutral'` route is unchanged.
+- **The mismatch.** The properties of the interpolated grid (`dos`, `transport`, the Hall and Berry methods,
+  `orbital_magnetization`) sum over the zero-padded bands of `interpolated_hamiltonian`, and these differ off the
+  DFT mesh:
+  - silicon, 12³ → 24³: up to 0.17 eV;
+  - silicon, 12³ → 16³, 0.05 extra electrons at 300 K: levels 0.30 meV apart;
+  - bcc Fe, 12³ → 32³: −18.7 against −16.0 meV, and the modern orbital magnetization at E_F moves by 0.0015 μ_B.
+- **After `pao_eigh`**, where it used to raise for the missing `HRs`, the method now counts the bands of the run
+  (`E_k`, `charge_neutral_levels_from_bands`) at no cost.
+- **Before interpolation**, `interpolation='zero_padding'` (or `'wigner_seitz'`, `'wigner_seitz_pairs'`) with the
+  interpolated grid as `nk` counts the bands that interpolation will give. Zero padding and the cell-based
+  Wigner–Seitz images do not keep the point group off the mesh, so they are counted on the full grid.
+- **Sparse runs** keep the base-cell count; their `E_k` holds only the solved bands.
+
+Tests: `tests/unit/spectrum/test_fermi_level.py` (the bands of each interpolation; the level after `pao_eigh` equals
+the zero-padded count to 1e-9 eV).
+
 The physical models of these tables (gapped and strained graphene, the Haldane model, the Rice–Mele chain, the
 two-band Weyl semimetal, the single bands) are library models, `PAOFLOW.models.models` (`honeycomb_model`,
 `rice_mele_model`, `weyl_model`, `single_band_model`, each a `HoppingModel`), also reachable as

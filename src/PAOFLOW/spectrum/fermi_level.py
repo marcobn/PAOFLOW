@@ -6,7 +6,9 @@ large density of states at :math:`E_F` the difference from the charge-neutral le
 temperature of a response calculation is a few meV; in a semimetal or a small-pocket metal it is
 tens of meV (TaAs +74 meV at 300 K, CoSi -19 meV at 10 K, Nov 2026).  The functions here find the
 chemical potential :math:`\mu` at which the bands interpolated from ``HRs`` hold the electrons of
-the crystal at a given temperature.
+the crystal at a given temperature (:func:`charge_neutral_levels`, with the interpolation of
+``nonlinear_optics`` or of ``interpolated_hamiltonian``), or at which the bands a run has already
+computed on its grid do (:func:`charge_neutral_levels_from_bands`).
 
 The count is split by band index into valence states :math:`v` (holes :math:`1 - f`) and
 conduction states :math:`c` (electrons :math:`f`), and the neutrality condition is solved in
@@ -92,6 +94,7 @@ def coarse_grid_energies(
     hopping_cutoff: float | None = None,
     comm=None,
     kblock: int = 256,
+    interpolation: str | None = None,
 ) -> NDArray[np.float64]:
     """Band energies on the grid of ``HRs`` (where the interpolated bands are the DFT ones).
 
@@ -111,6 +114,9 @@ def coarse_grid_energies(
         k-point blocks are dealt round-robin over its ranks and gathered on all (collective).
     kblock : int, optional
         k-points per diagonalisation block.
+    interpolation : str, optional
+        As :func:`PAOFLOW.hamiltonian.bloch_derivatives.bloch_terms_from_HRs` (on this grid every
+        choice gives the same energies).
 
     Returns
     -------
@@ -126,7 +132,7 @@ def coarse_grid_energies(
     for ispin in range(HRs.shape[-1]):
         terms = bloch_terms_from_HRs(
             HRs, a_vectors, alat, orbital_positions_cryst, ispin=ispin,
-            hopping_cutoff=hopping_cutoff,
+            hopping_cutoff=hopping_cutoff, interpolation=interpolation,
         )  # fmt: skip
         blocks = [
             (start, np.linalg.eigvalsh(hamiltonian_block(terms, grid[start : start + kblock])))
@@ -225,12 +231,13 @@ def collect_band_count(
     comm=None,
     kblock: int = 256,
     hopping_cutoff: float | None = None,
+    interpolation: str | None = None,
 ) -> BandCount:
     """Eigenvalues of this rank's share of ``k_points``, reduced to what the count needs.
 
     Parameters
     ----------
-    HRs, a_vectors, alat, orbital_positions_cryst, hopping_cutoff
+    HRs, a_vectors, alat, orbital_positions_cryst, hopping_cutoff, interpolation
         As :func:`coarse_grid_energies`.
     k_points : ndarray ``(nk, 3)``
         Crystal coordinates: a full grid (:func:`full_k_grid`) or its irreducible wedge.
@@ -257,54 +264,126 @@ def collect_band_count(
     k_points = np.atleast_2d(np.asarray(k_points, dtype=float))
     weighted = k_weights is not None
     weights = np.asarray(k_weights, dtype=float) if weighted else np.ones(k_points.shape[0])
-    windows = {'valence': [], 'conduction': [], 'valence_log': [], 'conduction_log': []}
-    holes_outside = electrons_outside = valence_states = 0.0
-    valence_top, conduction_bottom = -np.inf, np.inf
+    builder = _BandCountBuilder(window_ev, weighted)
     for ispin in range(HRs.shape[-1]):
         terms = bloch_terms_from_HRs(
             HRs, a_vectors, alat, orbital_positions_cryst, ispin=ispin,
-            hopping_cutoff=hopping_cutoff,
+            hopping_cutoff=hopping_cutoff, interpolation=interpolation,
         )  # fmt: skip
         n_valence = min(max(int(valence_bands[ispin]), 0), terms.nawf)
         for start in range(rank * int(kblock), k_points.shape[0], size * int(kblock)):
             block = slice(start, start + int(kblock))
             energies = np.linalg.eigvalsh(hamiltonian_block(terms, k_points[block]))
-            weight = weights[block][:, None]
-            for name, states in (
-                ('valence', energies[:, :n_valence]),
-                ('conduction', energies[:, n_valence:]),
-            ):
-                inside = np.abs(states) <= window_ev
-                windows[name].append(states[inside])
-                if weighted:
-                    windows[name + '_log'].append(
-                        np.broadcast_to(np.log(weight), states.shape)[inside]
-                    )
-            valence, conduction = energies[:, :n_valence], energies[:, n_valence:]
-            valence_states += float(np.sum(weight)) * n_valence
-            holes_outside += float(np.sum((valence > window_ev) * weight))
-            electrons_outside += float(np.sum((conduction < -window_ev) * weight))
-            if valence.size:
-                valence_top = max(valence_top, float(valence[:, -1].max()))
-            if conduction.size:
-                conduction_bottom = min(conduction_bottom, float(conduction[:, 0].min()))
+            builder.add(energies, weights[block][:, None], n_valence)
+    return builder.result()
 
-    def joined(name: str) -> NDArray[np.float64] | None:
-        if name.endswith('_log') and not weighted:
+
+def band_count_from_energies(
+    energies: NDArray[np.float64], valence_bands: Sequence[int], window_ev: float
+) -> BandCount:
+    """The count of :func:`collect_band_count` from band energies already computed.
+
+    Parameters
+    ----------
+    energies : ndarray ``(nk_local, nbands, nspin)``
+        Sorted band energies (eV) of this rank's k-points of a full grid (PAOFLOW's ``E_k``).
+    valence_bands : sequence of int
+        Valence-indexed bands of each spin channel.
+    window_ev : float
+        States with ``|E| <= window_ev`` are kept; the others are counted as full or empty.
+
+    Returns
+    -------
+    BandCount
+        This rank's part, every k-point with weight 1.
+    """
+    energies = np.asarray(energies, dtype=float)
+    builder = _BandCountBuilder(window_ev, weighted=False)
+    for ispin in range(energies.shape[-1]):
+        n_valence = min(max(int(valence_bands[ispin]), 0), energies.shape[1])
+        builder.add(energies[:, :, ispin], np.ones((energies.shape[0], 1)), n_valence)
+    return builder.result()
+
+
+class _BandCountBuilder:
+    """Accumulates blocks of band energies into a :class:`BandCount`.
+
+    Parameters
+    ----------
+    window_ev : float
+        Half-width of the window of states kept (eV).
+    weighted : bool
+        Whether the k-points carry weights (the logarithms are kept for the window states).
+    """
+
+    def __init__(self, window_ev: float, weighted: bool) -> None:
+        self.window_ev = window_ev
+        self.weighted = weighted
+        self.windows = {'valence': [], 'conduction': [], 'valence_log': [], 'conduction_log': []}
+        self.holes_outside = self.electrons_outside = self.valence_states = 0.0
+        self.valence_top, self.conduction_bottom = -np.inf, np.inf
+
+    def add(
+        self, energies: NDArray[np.float64], weight: NDArray[np.float64], n_valence: int
+    ) -> None:
+        """Add a block of k-points.
+
+        Parameters
+        ----------
+        energies : ndarray ``(nb, nbands)``
+            Sorted energies (eV) of the block.
+        weight : ndarray ``(nb, 1)``
+            Weights of its k-points.
+        n_valence : int
+            Valence-indexed bands.
+
+        Returns
+        -------
+        None
+        """
+        window_ev = self.window_ev
+        for name, states in (
+            ('valence', energies[:, :n_valence]),
+            ('conduction', energies[:, n_valence:]),
+        ):
+            inside = np.abs(states) <= window_ev
+            self.windows[name].append(states[inside])
+            if self.weighted:
+                self.windows[name + '_log'].append(
+                    np.broadcast_to(np.log(weight), states.shape)[inside]
+                )
+        valence, conduction = energies[:, :n_valence], energies[:, n_valence:]
+        self.valence_states += float(np.sum(weight)) * n_valence
+        self.holes_outside += float(np.sum((valence > window_ev) * weight))
+        self.electrons_outside += float(np.sum((conduction < -window_ev) * weight))
+        if valence.size:
+            self.valence_top = max(self.valence_top, float(valence[:, -1].max()))
+        if conduction.size:
+            self.conduction_bottom = min(self.conduction_bottom, float(conduction[:, 0].min()))
+
+    def _joined(self, name: str) -> NDArray[np.float64] | None:
+        if name.endswith('_log') and not self.weighted:
             return None
-        return np.concatenate(windows[name]) if windows[name] else np.zeros(0)
+        return np.concatenate(self.windows[name]) if self.windows[name] else np.zeros(0)
 
-    return BandCount(
-        valence_window=joined('valence'),
-        conduction_window=joined('conduction'),
-        holes_outside=holes_outside,
-        electrons_outside=electrons_outside,
-        valence_states=valence_states,
-        valence_top=valence_top,
-        conduction_bottom=conduction_bottom,
-        valence_log_weights=joined('valence_log'),
-        conduction_log_weights=joined('conduction_log'),
-    )
+    def result(self) -> BandCount:
+        """The accumulated count.
+
+        Returns
+        -------
+        BandCount
+        """
+        return BandCount(
+            valence_window=self._joined('valence'),
+            conduction_window=self._joined('conduction'),
+            holes_outside=self.holes_outside,
+            electrons_outside=self.electrons_outside,
+            valence_states=self.valence_states,
+            valence_top=self.valence_top,
+            conduction_bottom=self.conduction_bottom,
+            valence_log_weights=self._joined('valence_log'),
+            conduction_log_weights=self._joined('conduction_log'),
+        )
 
 
 def _allreduce(value: float, comm, operation: str = 'sum') -> float:
@@ -464,6 +543,7 @@ def charge_neutral_levels(
     window_ev: float = DEFAULT_WINDOW_EV,
     check_nelec: bool = True,
     symmetry_operations_cryst: NDArray[np.float64] | None = None,
+    interpolation: str | None = None,
 ) -> list[dict]:
     r"""Charge-neutral (or doped) Fermi level of the bands of ``HRs`` at each temperature.
 
@@ -501,6 +581,12 @@ def charge_neutral_levels(
     symmetry_operations_cryst : ndarray ``(nops, 3, 3)``, optional
         Unitary point-group operations on fractional k: the count runs on the irreducible wedge
         of ``nk`` if they pass :func:`usable_symmetry_operations`, on the full grid otherwise.
+    interpolation : {None, 'zero_padding', 'wigner_seitz', 'wigner_seitz_pairs'}, optional
+        The bands counted, as :func:`PAOFLOW.hamiltonian.bloch_derivatives.bloch_terms_from_HRs`:
+        ``None`` (default) the Wigner-Seitz sums of ``nonlinear_optics`` and
+        ``coupled_optical_response``; a name of ``interpolated_hamiltonian`` the bands that
+        interpolation gives on ``nk``. ``'zero_padding'`` and ``'wigner_seitz'`` (cell-based) do not
+        keep the point group off the DFT mesh, so they are counted on the full grid.
 
     Returns
     -------
@@ -509,8 +595,9 @@ def charge_neutral_levels(
         Fermi level), ``electrons`` (the target per cell), ``electrons_at_dft_level`` (the count at
         :math:`\mu = 0`, per cell), ``doping``, ``nk``, ``gapped`` (the electrons fill the bands up
         to a gap on the grid), ``valence_top_ev`` and ``conduction_bottom_ev`` (of the bands at
-        the DFT Fermi level; ``None`` without valence or conduction bands), ``k_points`` (counted)
-        and ``symmetry_operations`` (used, 0 for the full grid).
+        the DFT Fermi level; ``None`` without valence or conduction bands), ``k_points`` (counted),
+        ``symmetry_operations`` (used, 0 for the full grid) and ``bands`` (the interpolation
+        counted).
 
     Raises
     ------
@@ -534,18 +621,19 @@ def charge_neutral_levels(
     :func:`solve_charge_neutral_level`.
     """
     nk = tuple(int(n) for n in nk)
-    nk_total = int(np.prod(nk))
     temperatures = [float(t) for t in np.atleast_1d(temperatures_k)]
     kT_max = BOLTZMANN_EV_PER_K * max(max(temperatures), ZERO_TEMPERATURE_FLOOR_K)
     window = float(window_ev) + 50.0 * kT_max
     coarse = coarse_grid_energies(
         HRs, a_vectors, alat, orbital_positions_cryst, hopping_cutoff=hopping_cutoff, comm=comm,
-        kblock=kblock,
+        kblock=kblock, interpolation=interpolation,
     )  # fmt: skip
     valence_bands = valence_band_counts(coarse)
-    operations = usable_symmetry_operations(
-        symmetry_operations_cryst, nk, np.shape(HRs)[2:5], coarse
-    )
+    operations = None
+    if interpolation not in ('zero_padding', 'wigner_seitz'):
+        operations = usable_symmetry_operations(
+            symmetry_operations_cryst, nk, np.shape(HRs)[2:5], coarse
+        )
     if operations is None:
         k_points, k_weights = full_k_grid(nk), None
     else:
@@ -555,7 +643,112 @@ def charge_neutral_levels(
     count = collect_band_count(
         HRs, a_vectors, alat, orbital_positions_cryst, k_points, valence_bands, window,
         k_weights=k_weights, comm=comm, kblock=kblock, hopping_cutoff=hopping_cutoff,
+        interpolation=interpolation,
     )  # fmt: skip
+    if interpolation is None:
+        interpolation = (
+            'wigner_seitz_pairs' if orbital_positions_cryst is not None else 'wigner_seitz'
+        )
+    return _level_records(
+        count, valence_bands, nk, temperatures, window, nelec, spin_factor, doping, comm,
+        check_nelec, int(k_points.shape[0]), 0 if operations is None else int(len(operations)),
+        interpolation,
+    )  # fmt: skip
+
+
+def charge_neutral_levels_from_bands(
+    energies: NDArray[np.float64],
+    nk: Sequence[int],
+    temperatures_k: Sequence[float],
+    nelec: float,
+    spin_factor: float,
+    doping: float = 0.0,
+    comm=None,
+    window_ev: float = DEFAULT_WINDOW_EV,
+    check_nelec: bool = True,
+) -> list[dict]:
+    r"""Charge-neutral (or doped) Fermi level of band energies already on a full grid.
+
+    The count of :func:`charge_neutral_levels` on the bands a run has computed (PAOFLOW's ``E_k``
+    after ``pao_eigh``), so that the level belongs to exactly the states that the properties of the
+    run sum over, whatever interpolation produced them.
+
+    Parameters
+    ----------
+    energies : ndarray ``(nk_local, nbands, nspin)``
+        Sorted band energies (eV, relative to the DFT Fermi level) of this rank's k-points; the
+        ranks together hold the full grid ``nk``, each k-point once.
+    nk : sequence of int
+        The grid.
+    temperatures_k : sequence of float
+        Electronic temperatures (K).
+    nelec : float
+        Electrons per cell held by the bands (all spin channels).
+    spin_factor : float
+        Electrons per state: 2 without spin polarisation or spin-orbit coupling, else 1.
+    doping : float, optional
+        Extra electrons per cell (negative for holes).
+    comm : MPI communicator, optional
+        Every rank must call this function.
+    window_ev : float, optional
+        Half-width of the window around the DFT level kept in memory (plus 50 kT).
+    check_nelec : bool, optional
+        As :func:`charge_neutral_levels`.
+
+    Returns
+    -------
+    list of dict
+        The records of :func:`charge_neutral_levels`, with ``symmetry_operations`` 0 and ``bands``
+        ``'E_k'``.
+
+    Raises
+    ------
+    ValueError
+        If the ranks do not hold ``prod(nk)`` k-points, or as :func:`charge_neutral_levels`.
+
+    Notes
+    -----
+    The valence-indexed bands of each spin channel are those at or below the DFT Fermi level on
+    average over the grid (:func:`valence_band_counts`); any split gives the same :math:`\mu`.
+    """
+    nk = tuple(int(n) for n in nk)
+    energies = np.asarray(energies, dtype=float)
+    nk_total = int(np.prod(nk))
+    held = int(_allreduce(float(energies.shape[0]), comm))
+    if held != nk_total:
+        raise ValueError('the bands hold %d k-points, the grid %s has %d' % (held, nk, nk_total))
+    temperatures = [float(t) for t in np.atleast_1d(temperatures_k)]
+    kT_max = BOLTZMANN_EV_PER_K * max(max(temperatures), ZERO_TEMPERATURE_FLOOR_K)
+    window = float(window_ev) + 50.0 * kT_max
+    valence_bands = [
+        int(np.rint(_allreduce(float(np.sum(energies[:, :, ispin] <= _VALENCE_TOLERANCE_EV)), comm)
+                    / nk_total))
+        for ispin in range(energies.shape[-1])
+    ]  # fmt: skip
+    count = band_count_from_energies(energies, valence_bands, window)
+    return _level_records(
+        count, valence_bands, nk, temperatures, window, nelec, spin_factor, doping, comm,
+        check_nelec, nk_total, 0, 'E_k',
+    )  # fmt: skip
+
+
+def _level_records(
+    count: BandCount,
+    valence_bands: Sequence[int],
+    nk: tuple[int, ...],
+    temperatures: Sequence[float],
+    window: float,
+    nelec: float,
+    spin_factor: float,
+    doping: float,
+    comm,
+    check_nelec: bool,
+    k_points: int,
+    symmetry_operations: int,
+    bands: str,
+) -> list[dict]:
+    """The records of :func:`charge_neutral_levels` from a band count (every rank's part)."""
+    nk_total = int(np.prod(nk))
     valence_top = _allreduce(count.valence_top, comm, 'max')
     conduction_bottom = _allreduce(count.conduction_bottom, comm, 'min')
     neutral_states = float(nelec) / float(spin_factor) * nk_total
@@ -590,8 +783,9 @@ def charge_neutral_levels(
                 'conduction_bottom_ev': (
                     conduction_bottom if np.isfinite(conduction_bottom) else None
                 ),
-                'k_points': int(k_points.shape[0]),
-                'symmetry_operations': 0 if operations is None else int(len(operations)),
+                'k_points': int(k_points),
+                'symmetry_operations': int(symmetry_operations),
+                'bands': bands,
             }
         )
     return records

@@ -68,6 +68,60 @@ class WignerSeitzImages:
     grid_shape: tuple[int, int, int]
 
 
+def zero_padding_images(grid_shape: tuple[int, int, int] | NDArray[np.int_]) -> WignerSeitzImages:
+    """Lattice vectors and weights of the zero padding of :func:`PAOFLOW.utils.zero_pad.zero_pad`.
+
+    The Bloch sum over these images is the zero-padded interpolation of ``interpolated_hamiltonian``
+    (``interpolation='zero_padding'``, its default) at any k-point, so the bands of the dense grid can
+    be evaluated block by block without the FFT of the whole grid.
+
+    Parameters
+    ----------
+    grid_shape : tuple of int
+        ``(N1, N2, N3)``, the shape of the lattice-vector grid (the DFT mesh).
+
+    Returns
+    -------
+    WignerSeitzImages
+        Images, weights and grid indices, grid index by grid index in C order; the weights sum to
+        ``N1 N2 N3``.
+
+    Notes
+    -----
+    Along each axis of length :math:`N` the grid index :math:`m` goes to :math:`n = m` for
+    :math:`m < N/2` and to :math:`n = m - N` for :math:`m > N/2`. On an even axis the Nyquist index
+    :math:`m = N/2` goes to :math:`\\pm N/2` with weight :math:`1/2` each, as :func:`zero_pad`
+    halves it into both ends of the padded array; the weight of a point is the product over the axes.
+    On the grid of ``HRs`` itself, or along an axis that is not padded, the split does not change the
+    Bloch sum (the two images differ by a supercell vector).
+    """
+    grid = np.asarray(grid_shape, dtype=int).reshape(3)
+    per_axis = []
+    for size in grid:
+        index = np.arange(size)
+        cells = np.where(index < (size + 1) // 2, index, index - size)
+        weights = np.ones(size)
+        if size % 2 == 0:
+            nyquist = size // 2
+            weights[nyquist] = 0.5
+            index, cells = np.append(index, nyquist), np.append(cells, nyquist)
+            weights = np.append(weights, 0.5)
+        per_axis.append((index, cells, weights))
+    selection = np.stack(
+        np.meshgrid(*[np.arange(len(axis[0])) for axis in per_axis], indexing='ij'), axis=-1
+    ).reshape(-1, 3)
+    grid_index = np.stack([per_axis[a][0][selection[:, a]] for a in range(3)], axis=1)
+    cells = np.stack([per_axis[a][1][selection[:, a]] for a in range(3)], axis=1)
+    weights = np.prod([per_axis[a][2][selection[:, a]] for a in range(3)], axis=0)
+    order = np.lexsort(grid_index.T[::-1])
+    return WignerSeitzImages(
+        cells=cells[order].astype(int),
+        weights=weights[order],
+        grid_index=grid_index[order].astype(int),
+        grid_shape=(int(grid[0]), int(grid[1]), int(grid[2])),
+    )
+
+
 def wigner_seitz_images(
     grid_shape: tuple[int, int, int] | NDArray[np.int_],
     a_vectors: NDArray[np.float64],

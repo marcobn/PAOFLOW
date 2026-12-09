@@ -187,9 +187,9 @@ class PAOFLOW:
         Inverse participation ratio (IPR) of PAO eigenstates.
     doping(tmin, tmax, nt, delta, emin, emax, ne, doping_conc, core_electrons, fname)
         Chemical potential as a function of carrier doping and temperature.
-    charge_neutral_fermi_level(temperature, nk, nelec, doping, kblock)
+    charge_neutral_fermi_level(temperature, nk, nelec, doping, kblock, symmetry, interpolation)
         Charge-neutral (or doped) Fermi level of the PAO bands relative to the DFT one, by
-        electron counting on a dense grid interpolated from HRs.
+        electron counting on the bands of the run or on a grid interpolated from HRs.
 
     Methods — Topology and Berry physics
     ----------------------------------------
@@ -4599,6 +4599,8 @@ class PAOFLOW:
         kblock: int = 256,
         caller: str = 'charge_neutral_fermi_level',
         symmetry: bool | np.ndarray = True,
+        interpolation: str | None = None,
+        run_bands: bool = False,
     ) -> list[dict]:
         """Charge-neutral levels of the PAO bands on the grid ``nk``.
 
@@ -4628,6 +4630,11 @@ class PAOFLOW:
             ``True``: count on the irreducible wedge of the unitary operations of
             ``arrays['sym_rot']`` (when they leave the bands invariant); an array: these
             operations on fractional k; ``False``: the full grid.
+        interpolation : str, optional
+            The bands of ``HRs`` counted (:func:`PAOFLOW.spectrum.fermi_level.charge_neutral_levels`).
+        run_bands : bool, optional
+            Count the bands of the run, ``arrays['E_k']`` on the grid ``nk`` (after ``pao_eigh``),
+            instead of interpolating ``HRs``.
 
         Returns
         -------
@@ -4637,9 +4644,19 @@ class PAOFLOW:
             printed on rank 0.
         """
         from .hamiltonian.bloch_derivatives import orbital_positions_from_data
-        from .spectrum.fermi_level import charge_neutral_levels
+        from .spectrum.fermi_level import charge_neutral_levels, charge_neutral_levels_from_bands
 
         arrays, attr = self.data_controller.data_dicts()
+        if run_bands:
+            energies = np.asarray(arrays['E_k'])
+            spin_factor = 2.0 if (energies.shape[-1] == 1 and not attr.get('dftSO', False)) else 1.0
+            electrons = float(attr['nelec']) if nelec is None else float(np.sum(nelec))
+            records = charge_neutral_levels_from_bands(
+                energies, tuple(int(n) for n in nk),
+                np.atleast_1d(np.asarray(temperatures, dtype=float)), electrons, spin_factor,
+                doping=float(doping), comm=self.comm, check_nelec=nelec is None,
+            )  # fmt: skip
+            return self._store_charge_neutral_records(records, caller)
         if HRs is None:
             if 'HRs' not in arrays:
                 raise KeyError(
@@ -4662,8 +4679,26 @@ class PAOFLOW:
             np.atleast_1d(np.asarray(temperatures, dtype=float)), electrons, spin_factor,
             doping=float(doping), comm=self.comm, kblock=int(kblock),
             hopping_cutoff=hopping_cutoff, check_nelec=nelec is None,
-            symmetry_operations_cryst=operations,
+            symmetry_operations_cryst=operations, interpolation=interpolation,
         )  # fmt: skip
+        return self._store_charge_neutral_records(records, caller)
+
+    def _store_charge_neutral_records(self, records: list[dict], caller: str) -> list[dict]:
+        """Append the level records to ``attr['charge_neutral_fermi_level']`` and print them.
+
+        Parameters
+        ----------
+        records : list of dict
+            Records of :func:`PAOFLOW.spectrum.fermi_level.charge_neutral_levels`.
+        caller : str
+            Method name stored with the records.
+
+        Returns
+        -------
+        list of dict
+            The records, each with ``method`` set (printed on rank 0).
+        """
+        attr = self.data_controller.data_attributes
         stored = attr.setdefault('charge_neutral_fermi_level', [])
         for record in records:
             record['method'] = caller
@@ -4674,13 +4709,13 @@ class PAOFLOW:
                     if record['gapped'] else 'bands overlap at the electron count'
                 )  # fmt: skip
                 print(
-                    'Charge-neutral Fermi level at %g K on the %s grid (%d k-points): %+.2f meV '
-                    'relative to the DFT Fermi level (%s; %.4f electrons at the DFT level, %.4f '
-                    'in the cell%s)'
+                    'Charge-neutral Fermi level at %g K on the %s grid (%d k-points, bands %s): '
+                    '%+.2f meV relative to the DFT Fermi level (%s; %.4f electrons at the DFT '
+                    'level, %.4f in the cell%s)'
                     % (
                         record['temperature_k'], 'x'.join(str(n) for n in record['nk']),
-                        record['k_points'], 1000.0 * record['fermi_level_ev'], state,
-                        record['electrons_at_dft_level'], record['electrons'],
+                        record['k_points'], record['bands'], 1000.0 * record['fermi_level_ev'],
+                        state, record['electrons_at_dft_level'], record['electrons'],
                         ', doping %+g' % record['doping'] if record['doping'] else '',
                     ),
                     flush=True,
@@ -4696,13 +4731,17 @@ class PAOFLOW:
         doping: float = 0.0,
         kblock: int = 256,
         symmetry: bool = True,
+        interpolation: str | None = None,
     ) -> float | np.ndarray | None:
         r"""Chemical potential at which the PAO bands hold the electrons of the crystal.
 
         PAOFLOW energies are relative to the Fermi level of the DFT run, which carries that run's
-        smearing and k-grid.  This method counts the electrons of the bands interpolated from
-        ``HRs`` on a dense grid at the electronic temperature of a calculation and returns the
-        charge-neutral level (or the level of a doped crystal) relative to the DFT one.  In metals
+        smearing and k-grid.  This method counts the electrons of the PAO bands on a dense grid at
+        the electronic temperature of a calculation and returns the charge-neutral level (or the
+        level of a doped crystal) relative to the DFT one.  The bands must be those the
+        calculation that uses the level sums over: off the DFT mesh each interpolation gives other
+        bands (silicon, 12³ to 24³: up to 0.17 eV between zero padding and Wigner-Seitz sums; bcc
+        Fe, 12³ to 32³: the levels differ by 2.7 meV), see ``interpolation``.  In metals
         with a large density of states at :math:`E_F` the two differ by a few meV; in semimetals
         and small-pocket metals by tens of meV (TaAs +74 meV at 300 K, CoSi -19 meV at 10 K, both
         with Marzari-Vanderbilt 0.27 eV in the DFT run).  Pass the result as ``fermi_energy``, or
@@ -4729,7 +4768,17 @@ class PAOFLOW:
         symmetry : bool, optional
             Count on the irreducible wedge of the unitary point-group operations of the DFT run
             (orbit sizes as weights), if they leave the bands invariant on the grid of ``HRs`` and
-            map ``nk`` onto itself; otherwise, or with ``False``, on the full grid.
+            map ``nk`` onto itself; otherwise, or with ``False``, on the full grid.  Only the
+            pair-resolved Wigner-Seitz bands keep the point group off the DFT mesh: the other
+            interpolations are always counted on the full grid.
+        interpolation : {None, 'zero_padding', 'wigner_seitz', 'wigner_seitz_pairs'}, optional
+            The bands counted.  ``None`` (default): after :meth:`pao_eigh` (``HRs`` freed), the
+            bands of the run, ``E_k`` on its grid, which :meth:`dos`, :meth:`transport`, the Hall
+            and Berry methods and :meth:`orbital_magnetization` sum over (``nk`` must then be
+            ``None`` or that grid); before, the pair-resolved Wigner-Seitz sums of ``HRs`` on
+            ``nk``, the bands of :meth:`nonlinear_optics` and :meth:`coupled_optical_response`.
+            A name of :meth:`interpolated_hamiltonian`: the bands that interpolation gives on
+            ``nk`` (call before it, with its grid as ``nk``); ``'zero_padding'`` is its default.
 
         Returns
         -------
@@ -4737,16 +4786,21 @@ class PAOFLOW:
             :math:`\mu` (eV, relative to the DFT Fermi level) on every rank: a float for one
             temperature, an array for a sequence (``None`` on failure when ``abort_on_exception``
             is off).  The records (temperature, level, electrons at the
-            DFT level, grid, whether the bands have a gap on the grid) are appended to
-            ``attr['charge_neutral_fermi_level']`` and written to ``paoflow_outputs.json``.
+            DFT level, grid, whether the bands have a gap on the grid, the bands counted) are
+            appended to ``attr['charge_neutral_fermi_level']`` and written to
+            ``paoflow_outputs.json``.
 
         Raises
         ------
         KeyError
-            Without ``HRs`` (call after :meth:`pao_hamiltonian`).
+            Without ``HRs`` or the bands of :meth:`pao_eigh` (call after :meth:`pao_hamiltonian`),
+            or with an ``interpolation`` after :meth:`pao_eigh` has freed ``HRs``.
         ValueError
             If the bands hold, at the DFT Fermi level, more than 0.5 electrons per cell more or
-            fewer than ``nelec`` (pass the electrons the basis holds).
+            fewer than ``nelec`` (pass the electrons the basis holds); for an unknown
+            ``interpolation``; after :meth:`pao_eigh`, for an ``nk`` other than the grid of the run
+            or bands shifted to the top of the valence band (Hubbard corrections of
+            :meth:`add_external_fields`).
 
         Notes
         -----
@@ -4760,25 +4814,56 @@ class PAOFLOW:
         with :math:`s` the spin factor and :math:`\delta N` the doping, written as a balance of the
         electrons in the conduction-indexed bands and the holes in the valence-indexed ones
         (:func:`PAOFLOW.spectrum.fermi_level.solve_charge_neutral_level`), exact in a gap at any
-        temperature: an insulator gives its intrinsic level.  Eigenvalues only, on the irreducible
-        wedge, distributed over the MPI ranks.  The bands are those of ``HRs`` (Wigner-Seitz interpolation): call it before
-        :meth:`interpolated_hamiltonian` or with ``free_HRs=False``.
+        temperature: an insulator gives its intrinsic level.  Eigenvalues only, distributed over
+        the MPI ranks.  The bands of ``HRs`` are diagonalised block by block on ``nk`` (or its
+        irreducible wedge): the zero padding of :meth:`interpolated_hamiltonian` as a Bloch sum
+        over the parallelepiped of lattice vectors with the Nyquist planes split
+        (:func:`PAOFLOW.hamiltonian.wigner_seitz.zero_padding_images`), the Wigner-Seitz choices
+        over their images.  The bands of the run are counted as they are
+        (:func:`PAOFLOW.spectrum.fermi_level.charge_neutral_levels_from_bands`), at no cost.
 
         Sparse: supported at the base cell (the bond list is scattered into a dense ``HRs`` for
-        the count), before doubling and interpolation.
+        the count), before doubling and interpolation; a sparse run does not count its ``E_k``,
+        which holds only the bands it solved.
         """
         arrays, attr = self.data_controller.data_dicts()
         try:
-            if 'HRs' not in arrays:
-                raise KeyError(
-                    "charge_neutral_fermi_level needs 'HRs': call it after pao_hamiltonian() and "
-                    'before interpolated_hamiltonian() / pao_eigh() (or keep free_HRs=False).'
+            if interpolation not in (None, 'zero_padding', 'wigner_seitz', 'wigner_seitz_pairs'):
+                raise ValueError(
+                    "interpolation must be None, 'zero_padding', 'wigner_seitz' or "
+                    "'wigner_seitz_pairs', not %r" % (interpolation,)
                 )
-            if nk is None:
-                nk = tuple(4 * int(n) for n in np.shape(arrays['HRs'])[2:5])
-            records = self._charge_neutral_records(
-                nk, temperature, nelec=nelec, doping=doping, kblock=kblock, symmetry=symmetry
-            )
+            dense = getattr(self, '_engine', None) is None
+            if interpolation is None and dense and 'HRs' not in arrays and 'E_k' in arrays:
+                grid = tuple(int(attr[key]) for key in ('nk1', 'nk2', 'nk3'))
+                if nk is not None and tuple(int(n) for n in nk) != grid:
+                    raise ValueError(
+                        'after pao_eigh() the count runs on the bands of the run, grid %s, not '
+                        'nk = %s: call it before interpolated_hamiltonian() with an '
+                        'interpolation to count another grid' % (grid, tuple(nk))
+                    )
+                if 'HubbardU' in arrays and np.any(np.asarray(arrays['HubbardU']) != 0.0):
+                    raise ValueError(
+                        'E_k is referred to the top of the valence band (Hubbard corrections), '
+                        'not to the DFT Fermi level: call charge_neutral_fermi_level() before '
+                        'interpolated_hamiltonian()'
+                    )
+                records = self._charge_neutral_records(
+                    grid, temperature, nelec=nelec, doping=doping, run_bands=True
+                )
+            else:
+                if 'HRs' not in arrays:
+                    raise KeyError(
+                        "charge_neutral_fermi_level needs 'HRs' or the bands of pao_eigh(): call "
+                        'it after pao_hamiltonian() and before interpolated_hamiltonian() (or '
+                        'keep free_HRs=False), or after pao_eigh() without an interpolation.'
+                    )
+                if nk is None:
+                    nk = tuple(4 * int(n) for n in np.shape(arrays['HRs'])[2:5])
+                records = self._charge_neutral_records(
+                    nk, temperature, nelec=nelec, doping=doping, kblock=kblock,
+                    symmetry=symmetry, interpolation=interpolation,
+                )  # fmt: skip
         except Exception as e:
             self.report_exception('charge_neutral_fermi_level')
             if attr['abort_on_exception']:
