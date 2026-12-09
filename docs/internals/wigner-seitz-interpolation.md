@@ -28,7 +28,13 @@ The code is in `src/PAOFLOW/hamiltonian/wigner_seitz.py`:
 - `wigner_seitz_images` finds the images;
 - `wigner_seitz_hamiltonian_k` evaluates the sum at any `k`;
 - `fine_grid_placement` and `wigner_seitz_fine_grid_array` handle the fine grid;
-- `check_fine_grid_holds_images` raises when the fine grid is too small.
+- `check_fine_grid_holds_images` raises when the fine grid is too small;
+- `zero_padding_images` (8 Dec 2026) gives the images and weights of the zero padding (Nyquist index of an even axis
+  at ±N/2 with weight 1/2 each), so its bands can be evaluated at any `k` as a Bloch sum. With it
+  `bloch_derivatives.bloch_terms_from_HRs(..., interpolation=...)` reproduces the bands of
+  `interpolated_hamiltonian` for each choice: on silicon (12³ mesh) to 8e-14 eV at 16³ (zero padding) and 9e-14 eV
+  at 20³ (`'wigner_seitz'`). `charge_neutral_fermi_level(interpolation=...)` counts these bands (see the
+  [non-linear optics note](nonlinear-optics.md), "The Fermi level of a metal").
 
 The image search works per grid index (`N³ (2 span + 1)³` candidates), so its memory grows linearly with the grid.
 It takes 7 ms for a 12³ mesh and 60 ms for 24³. It returns the same images and weights as

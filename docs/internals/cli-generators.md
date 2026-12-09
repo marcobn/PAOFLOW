@@ -76,6 +76,15 @@ The Runs tab of `paoflow-studio` sets them from the ranks, the QE build and the 
 form keeps the default. The SSCHA `pw.x` command uses `gui=<predicate>` and is shown for the Slurm launcher
 only. In a terminal: `PAOFLOW_MPI_QE='mpirun -np 8' PAOFLOW_QE_OPTIONS='-nk 4' python main.phonon.py run`.
 
+**Projectability.** Every generated driver that projects a QE save calls
+`projectability(pthr=..., k_weights=True)` (since 7 December 2026). The weights of the k-points of the save make
+the band count and the 'auto' shift those of the full grid when the nscf stores only the irreducible wedge, which
+`pao_hamiltonian()` unfolds by default (`expand_wedge=True`); on a full grid the weights are equal and nothing
+changes. With the plain mean (`k_weights=False`, the default of the method) a wedge nscf gives another shift: for
+bcc Fe with spin–orbit coupling (163 of 1728 points) the orbital magnetization moved by up to 1e-3 μB within 0.5 eV
+of E_F. `tests/unit/gen/test_projectability_weights.py` checks the generator sources and the drivers of the
+example cases.
+
 **Supported workflows** (chosen at the first prompt):
 
 **Workflow A — ACBN0/eACBN0:** Self-consistent Hubbard U calculations, with or without intersite V terms. See [ACBN0 Module](acbn0.md) for details on the underlying implementation.

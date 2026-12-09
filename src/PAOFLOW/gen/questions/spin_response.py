@@ -189,7 +189,7 @@ def spin_response_lines(cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
     ]
     return constants, body + [
         '__PROJECTIONS__',
-        '    p.projectability(pthr=PTHR)',
+        '    p.projectability(pthr=PTHR, k_weights=True)',
         '    p.pao_hamiltonian()',
         *(
             [

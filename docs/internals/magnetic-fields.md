@@ -208,5 +208,6 @@ the branch nearest the adiabatic one; |R_s| needs no unfolding.
 | `hamiltonian/add_ext_field.py` | electric field, exchange-like Zeeman, Hubbard corrections |
 | `response/orbital_moment.py` | `moment_and_curvature`, `magnetization_density` |
 | `topology/orbit_spin_splitting.py` | `orbit_spin_splitting`, `pair_orbital_moment`, `read_orbit_outlines` |
+| `agentic/orbital_magnetization/` | `MagnetizationModel`, `measurements`, `occupied_spin_moment`, `atom_spin_moments`, `write_run_record`: the library of the agentic workflow in the repository folder `agentic/orbital_magnetization/` ([agentic orbital magnetization](agentic-orbital-magnetization.md)) |
 | `hamiltonian/do_spin_orbit.py` | the ad hoc L·S kernels (`_placed_shell_block`) |
 | `hamiltonian/do_doubling.py`, `sparse/doubling.py` | supercells (`Dnm`, `tau`, `orbital_centres`) |

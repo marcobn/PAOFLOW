@@ -68,6 +68,60 @@ class WignerSeitzImages:
     grid_shape: tuple[int, int, int]
 
 
+def zero_padding_images(grid_shape: tuple[int, int, int] | NDArray[np.int_]) -> WignerSeitzImages:
+    """Lattice vectors and weights of the zero padding of :func:`PAOFLOW.utils.zero_pad.zero_pad`.
+
+    The Bloch sum over these images is the zero-padded interpolation of ``interpolated_hamiltonian``
+    (``interpolation='zero_padding'``, its default) at any k-point, so the bands of the dense grid can
+    be evaluated block by block without the FFT of the whole grid.
+
+    Parameters
+    ----------
+    grid_shape : tuple of int
+        ``(N1, N2, N3)``, the shape of the lattice-vector grid (the DFT mesh).
+
+    Returns
+    -------
+    WignerSeitzImages
+        Images, weights and grid indices, grid index by grid index in C order; the weights sum to
+        ``N1 N2 N3``.
+
+    Notes
+    -----
+    Along each axis of length :math:`N` the grid index :math:`m` goes to :math:`n = m` for
+    :math:`m < N/2` and to :math:`n = m - N` for :math:`m > N/2`. On an even axis the Nyquist index
+    :math:`m = N/2` goes to :math:`\\pm N/2` with weight :math:`1/2` each, as :func:`zero_pad`
+    halves it into both ends of the padded array; the weight of a point is the product over the axes.
+    On the grid of ``HRs`` itself, or along an axis that is not padded, the split does not change the
+    Bloch sum (the two images differ by a supercell vector).
+    """
+    grid = np.asarray(grid_shape, dtype=int).reshape(3)
+    per_axis = []
+    for size in grid:
+        index = np.arange(size)
+        cells = np.where(index < (size + 1) // 2, index, index - size)
+        weights = np.ones(size)
+        if size % 2 == 0:
+            nyquist = size // 2
+            weights[nyquist] = 0.5
+            index, cells = np.append(index, nyquist), np.append(cells, nyquist)
+            weights = np.append(weights, 0.5)
+        per_axis.append((index, cells, weights))
+    selection = np.stack(
+        np.meshgrid(*[np.arange(len(axis[0])) for axis in per_axis], indexing='ij'), axis=-1
+    ).reshape(-1, 3)
+    grid_index = np.stack([per_axis[a][0][selection[:, a]] for a in range(3)], axis=1)
+    cells = np.stack([per_axis[a][1][selection[:, a]] for a in range(3)], axis=1)
+    weights = np.prod([per_axis[a][2][selection[:, a]] for a in range(3)], axis=0)
+    order = np.lexsort(grid_index.T[::-1])
+    return WignerSeitzImages(
+        cells=cells[order].astype(int),
+        weights=weights[order],
+        grid_index=grid_index[order].astype(int),
+        grid_shape=(int(grid[0]), int(grid[1]), int(grid[2])),
+    )
+
+
 def wigner_seitz_images(
     grid_shape: tuple[int, int, int] | NDArray[np.int_],
     a_vectors: NDArray[np.float64],
@@ -401,8 +455,10 @@ def wigner_seitz_pair_hamiltonian_k(
         H_{ij}(\\mathbf k) = \\sum_{\\mathbf n} w^{IJ}_{\\mathbf n}\\, e^{-2\\pi i\\,\\mathbf k\\cdot\\mathbf n}\\,
             \\mathtt{HRs}_{ij}[\\mathbf n \\bmod N],
 
-    with ``I``, ``J`` the sites of ``i``, ``j``: one product of the phases of the union of the cells with the
-    hoppings weighted pair by pair.
+    with ``I``, ``J`` the sites of ``i``, ``j``. The sum runs site pair by site pair over the images of that pair
+    only (about ``N1 N2 N3`` cells, the cells of zero weight dropped), with its block of orbitals: the memory is the
+    output plus one block of ``n_images(I, J) x n_I x n_J x nspin`` hoppings, instead of a table of every
+    hopping over the union of the cells of all the pairs (gigabytes per MPI rank for a few hundred orbitals).
     """
     nawf, _, n1, n2, n3, nspin = hamiltonian_r.shape
     if (n1, n2, n3) != pair_images.grid_shape:
@@ -414,17 +470,36 @@ def wigner_seitz_pair_hamiltonian_k(
             f'HRs has {nawf} orbitals, the pair images {len(pair_images.site_of_orbital)} centres'
         )
     k_points = np.atleast_2d(np.asarray(k_crystal))
-    gi = pair_images.grid_index
+    nk = k_points.shape[0]
     site = pair_images.site_of_orbital
-    pair_weights = pair_images.weights[:, site[:, None], site[None, :]]  # (n_cells, nawf, nawf)
-    weighted_hoppings = np.moveaxis(hamiltonian_r[:, :, gi[:, 0], gi[:, 1], gi[:, 2], :], 2, 0)
-    weighted_hoppings = (weighted_hoppings * pair_weights[..., None]).reshape(len(gi), -1)
-    return _hermitian_hamiltonian_k(
-        _phase_sum(weighted_hoppings, pair_images.cells, k_points, block_size),
-        nawf,
-        nspin,
-        k_points,
-    )
+    n_sites = pair_images.weights.shape[1]
+    orbitals_of_site = [np.flatnonzero(site == s) for s in range(n_sites)]
+    phase_sum = np.zeros((nk, nawf, nawf, nspin), dtype=complex)
+    for site_i, rows in enumerate(orbitals_of_site):
+        if rows.size == 0:
+            continue
+        for site_j, columns in enumerate(orbitals_of_site):
+            if columns.size == 0:
+                continue
+            kept = np.flatnonzero(pair_images.weights[:, site_i, site_j] > 0.0)
+            gi = pair_images.grid_index[kept]
+            # (n_kept, n_I, n_J, nspin): the hoppings of the block at the images of the pair, weighted
+            block = hamiltonian_r[
+                rows[None, :, None],
+                columns[None, None, :],
+                gi[:, 0, None, None],
+                gi[:, 1, None, None],
+                gi[:, 2, None, None],
+                :,
+            ]
+            block = block * pair_images.weights[kept, site_i, site_j][:, None, None, None]
+            block_sum = _phase_sum(
+                block.reshape(len(kept), -1), pair_images.cells[kept], k_points, block_size
+            )
+            phase_sum[:, rows[:, None], columns[None, :], :] = block_sum.reshape(
+                nk, rows.size, columns.size, nspin
+            )
+    return _hermitian_hamiltonian_k(phase_sum.reshape(nk, -1), nawf, nspin, k_points)
 
 
 def orbital_centres_for_pairs(data_controller: DataController) -> NDArray[np.float64]:

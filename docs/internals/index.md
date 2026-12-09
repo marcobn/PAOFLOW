@@ -99,6 +99,7 @@ agentic-transport
 agentic-superconductivity
 agentic-arpes
 agentic-nlo
+agentic-orbital-magnetization
 agentic-sscha
 agentic-campaign
 sk-edtb

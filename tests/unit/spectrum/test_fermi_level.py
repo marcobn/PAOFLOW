@@ -3,7 +3,9 @@
 Closed forms for the solver (an unequal-degeneracy two-level system, the intrinsic level of a wide
 gap at 1 K, doping), a one-orbital cubic model through ``HRs`` (particle-hole symmetry and a direct
 count), the guard against a valence count the basis does not hold, and the PAOFLOW method on the
-silicon fixture, dense and sparse (base cell).
+silicon fixture, dense and sparse (base cell). The bands counted: the zero padding and the
+Wigner-Seitz images of ``interpolated_hamiltonian`` reproduce its bands as Bloch sums, and the
+level of the bands of the run after ``pao_eigh`` equals the zero-padded count before it.
 """
 
 import os
@@ -210,3 +212,68 @@ def test_silicon_intrinsic_level_dense_and_sparse(tmp_path):
 
     facts = run_record(attr, 0.0, attr['opath'])
     assert [r['temperature_k'] for r in facts['charge_neutral_fermi_level']] == [300.0, 600.0]
+
+
+def test_zero_padding_images_split_the_nyquist_planes():
+    from PAOFLOW.hamiltonian.wigner_seitz import zero_padding_images
+
+    images = zero_padding_images((4, 3, 1))
+    assert images.weights.sum() == pytest.approx(12.0)
+    # the Nyquist index 2 of the even axis goes to +2 and -2 with weight 1/2; the odd axis is centred
+    nyquist = images.grid_index[:, 0] == 2
+    assert sorted(images.cells[nyquist, 0].tolist()) == [-2, -2, -2, 2, 2, 2]
+    assert np.all(images.weights[nyquist] == 0.5)
+    assert sorted(set(images.cells[:, 1].tolist())) == [-1, 0, 1]
+
+
+@pytest.mark.skipif(
+    not os.path.isdir(os.path.join(SILICON, 'silicon.save')), reason='silicon fixture not available'
+)
+@pytest.mark.parametrize('interpolation, grid', [('zero_padding', 16), ('wigner_seitz', 20)])
+def test_bloch_terms_reproduce_the_bands_of_interpolated_hamiltonian(tmp_path, interpolation, grid):
+    """The count's bands of an interpolation are those of interpolated_hamiltonian (12^3 nscf)."""
+    from PAOFLOW.hamiltonian.bloch_derivatives import (
+        bloch_terms_from_HRs,
+        hamiltonian_block,
+        orbital_positions_from_data,
+    )
+    from PAOFLOW.spectrum.fermi_level import full_k_grid
+
+    pao = _silicon(str(tmp_path), sparse=False)
+    arrays, attr = pao.data_controller.data_dicts()
+    terms = bloch_terms_from_HRs(
+        np.array(arrays['HRs']), np.asarray(arrays['a_vectors'], dtype=float), float(attr['alat']),
+        orbital_positions_from_data(pao.data_controller), interpolation=interpolation,
+    )  # fmt: skip
+    counted = np.linalg.eigvalsh(hamiltonian_block(terms, full_k_grid((grid,) * 3)))
+    pao.interpolated_hamiltonian(nfft1=grid, nfft2=grid, nfft3=grid, interpolation=interpolation)
+    pao.pao_eigh()
+    run = np.sort(np.asarray(arrays['E_k'])[:, :, 0], axis=1)
+    assert np.abs(counted - run).max() < 1e-9
+
+
+@pytest.mark.skipif(
+    not os.path.isdir(os.path.join(SILICON, 'silicon.save')), reason='silicon fixture not available'
+)
+def test_level_of_the_bands_of_the_run(tmp_path):
+    """After pao_eigh the count is on E_k: equal to the zero-padded count before interpolation."""
+    pao = _silicon(str(tmp_path), sparse=False)
+    options = dict(temperature=300.0, doping=0.05)  # electrons in the conduction band: a metal
+    padded = pao.charge_neutral_fermi_level(
+        nk=(16, 16, 16), interpolation='zero_padding', **options
+    )
+    pairs = pao.charge_neutral_fermi_level(nk=(16, 16, 16), **options)
+    records = pao.data_controller.data_attributes['charge_neutral_fermi_level']
+    assert records[0]['bands'] == 'zero_padding' and records[0]['symmetry_operations'] == 0
+    assert records[1]['bands'] == 'wigner_seitz_pairs' and records[1]['symmetry_operations'] > 1
+    assert abs(padded - pairs) > 1e-4  # the two interpolations put the level elsewhere
+
+    pao.interpolated_hamiltonian(nfft1=16, nfft2=16, nfft3=16)
+    pao.pao_eigh()
+    own = pao.charge_neutral_fermi_level(**options)
+    assert records[2]['bands'] == 'E_k' and records[2]['k_points'] == 16**3
+    assert own == pytest.approx(padded, abs=1e-9)
+    with pytest.raises(ValueError, match='grid'):
+        pao.charge_neutral_fermi_level(nk=(8, 8, 8), **options)
+    with pytest.raises(KeyError, match='HRs'):
+        pao.charge_neutral_fermi_level(interpolation='zero_padding', **options)

@@ -1070,7 +1070,10 @@ def prepare_dense_vertex(
     cache_dir : str, optional
         Directory of the ``g(R_e, R_p)`` disk cache (:mod:`PAOFLOW.elphon.coupling_cache`);
         the array is read from there when an entry with the same key exists, and written
-        after the build otherwise.
+        after the build otherwise.  With ``source='dfpt'`` and ``unfold='full'`` every
+        finished coarse q-cell is also checkpointed there
+        (:func:`~PAOFLOW.elphon.coupling_cache.store_partial_cell`): a rerun of a build
+        that was killed reads the finished cells instead of recomputing them.
     long_range : LongRangeModel, optional
         Polar crystals: subtract the analytic dipole/quadrupole coupling on the coarse grid
         and restore it at every dense q (:class:`~PAOFLOW.elphon.long_range.LongRangeModel`);
@@ -1346,9 +1349,28 @@ def prepare_dense_vertex(
 
             for iq in range(nq_coarse):
                 owner[tuple(int(x) for x in labels[iq])] = iq % nnodes
+            if cache_key is not None:
+                from .coupling_cache import load_partial_cell, store_partial_cell
             for iq in range(inode, nq_coarse, nnodes):
                 t_q = time.time()
-                member = member_of[tuple(int(x) for x in labels[iq])]
+                lab = tuple(int(x) for x in labels[iq])
+                # per-q checkpoint: a cell finished by an earlier run of the same build
+                restored = False
+                if cache_key is not None:
+                    if node_rank == 0:
+                        restored = load_partial_cell(
+                            cache_dir, cache_key, lab, g_ReRp[..., lab[0], lab[1], lab[2]]
+                        )
+                    restored = node_comm.bcast(restored, root=0)
+                if restored:
+                    if node_rank == 0:
+                        print(
+                            '  coarse q %d of %d: read from the checkpoint (node %d)'
+                            % (iq + 1, nq_coarse, inode),
+                            flush=True,
+                        )
+                    continue
+                member = member_of[lab]
                 gk = dfpt.pao_vertex_k(member, A, tuple(ng), basis, bands, kpoints=mine_k)
                 if long_range is not None:
                     gk = gk - long_range.vertex_pao(member.q_cryst, nawf, orbital_positions)[None]
@@ -1356,7 +1378,11 @@ def prepare_dense_vertex(
                 del gk
                 _sum_on_node_root(node_comm, gR)
                 if node_rank == 0:
-                    g_ReRp[..., labels[iq, 0], labels[iq, 1], labels[iq, 2]] = gR
+                    g_ReRp[..., lab[0], lab[1], lab[2]] = gR
+                    if cache_key is not None:
+                        store_partial_cell(
+                            cache_dir, cache_key, lab, g_ReRp[..., lab[0], lab[1], lab[2]]
+                        )
                 del gR
                 if comm.Get_rank() == 0:
                     print(
@@ -1423,7 +1449,7 @@ def prepare_dense_vertex(
             g_ReRp[row] = np.fft.fftn(g_ReRp[row], axes=(-3, -2, -1)) / nq_coarse
     node_comm.Barrier()  # ensure the shared buffer is filled before any rank reads
     if cache_dir is not None and not cached:
-        from .coupling_cache import store_dense_vertex
+        from .coupling_cache import remove_partial_cells, store_dense_vertex
 
         if node_rank == 0 and comm.Get_rank() == 0:
             path = store_dense_vertex(
@@ -1432,6 +1458,7 @@ def prepare_dense_vertex(
                  'ng': [int(n) for n in ng], 'masses_amu': [float(m) for m in masses_amu], 'tag': cache_tag},
             )  # fmt: skip
             print('  g(R_e, R_p) written to the cache %s' % path, flush=True)
+            remove_partial_cells(cache_dir, cache_key)  # the entry is complete
         comm.Barrier()
 
     if orbital_positions is None:

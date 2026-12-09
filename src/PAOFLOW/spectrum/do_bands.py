@@ -232,9 +232,6 @@ def do_bands(data_controller: DataController, interpolation: str = 'fft_grid') -
 
     arrays, attributes = data_controller.data_dicts()
 
-    # Bohr to Angstrom
-    attributes['alat'] /= ANGSTROM_AU
-
     #### What about ONEDIM?
     attributes['onedim'] = False
     if not attributes['onedim']:
@@ -247,9 +244,15 @@ def do_bands(data_controller: DataController, interpolation: str = 'fft_grid') -
         # Define real space lattice vectors
         get_R_grid_fft(data_controller, nk1, nk2, nk3)
 
-        # Define k-point mesh for bands interpolation
+        # Define k-point mesh for bands interpolation. The path generator works with alat in
+        # angstrom; alat goes back to bohr before bands_calc, whose pair-resolved images read the
+        # orbital centres of a QE run as tau / alat (bohr), PAOFLOW.elphon.elph_bloch.pao_orbital_positions.
         if 'ibrav' in attributes:
-            kpnts_interpolation_mesh(data_controller)
+            attributes['alat'] /= ANGSTROM_AU
+            try:
+                kpnts_interpolation_mesh(data_controller)
+            finally:
+                attributes['alat'] *= ANGSTROM_AU
         if 'kq' not in arrays:
             print('need external kq for bands')
 
@@ -272,6 +275,3 @@ def do_bands(data_controller: DataController, interpolation: str = 'fft_grid') -
     else:
         if rank == 0:
             print('OneDim bands deprecated. Use band_path and high_sym_points')
-
-    # Angstrom to Bohr
-    attributes['alat'] *= ANGSTROM_AU
