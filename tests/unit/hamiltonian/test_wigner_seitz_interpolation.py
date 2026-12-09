@@ -461,3 +461,23 @@ def test_pair_sum_by_site_blocks_is_the_union_table_sum(name):
                 _pair_sum_over_the_union_of_cells(hrs, pairs, k_points),
                 atol=1e-12,
             )
+
+
+def test_bands_pairs_route_with_qe_basis_centres(tmp_path):
+    """QE runs give the centres through ``arrays['basis']`` (``tau`` in bohr, divided by ``alat``):
+    ``bands`` must read them with ``alat`` in bohr, not in the angstrom of its k-path generator."""
+    p, hrs, positions = _diamond_paoflow(tmp_path)
+    arrays, attr = p.data_controller.data_dicts()
+    lattice = np.asarray(arrays['a_vectors'], dtype=float)
+    arrays['basis'] = [{'tau': t} for t in float(attr['alat']) * (positions @ lattice)]
+    path_cryst = np.linspace(0.0, 1.0, 29)[:, None] * np.array([0.5, 0.25, 0.75])
+    arrays['kq'] = path_cryst.T.copy()
+    alat = float(attr['alat'])
+    with contextlib.redirect_stdout(io.StringIO()):
+        p.bands(fname='bands_pairs_basis', interpolation='wigner_seitz_pairs')
+    pairs = wigner_seitz_pair_images(hrs.shape[2:5], lattice, positions)
+    direct = np.linalg.eigvalsh(
+        np.moveaxis(wigner_seitz_pair_hamiltonian_k(hrs, pairs, path_cryst)[..., 0], 2, 0)
+    )
+    assert np.allclose(np.asarray(arrays['E_k'])[:, :, 0], direct, atol=1e-10)
+    assert abs(float(attr['alat']) - alat) < 1e-12
