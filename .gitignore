@@ -241,3 +241,6 @@ examples/**/POTCAR
 # unit-test fixtures: tracked, the QE save and its XML files included (see tests/data/README.md)
 !tests/data/**/*.save/
 !tests/data/**/*.xml
+
+# benchmark data: release benchmarks, pinned in docs/benchmarks/data.json
+docs/benchmarks/*/data/

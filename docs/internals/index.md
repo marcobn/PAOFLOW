@@ -49,6 +49,7 @@ tutorials-howtos
 :caption: Testing
 
 testing
+benchmarks
 
 ```
 

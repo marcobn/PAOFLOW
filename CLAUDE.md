@@ -13,6 +13,7 @@ user-invocable: true
     - `.agents/skills/learn/SKILL.md`: writing and reviewing the Learn section (`docs/learn/tutorials/tutorialNN.ipynb`, `docs/learn/howtos/<task>.md`, `docs/learn/theory/<topic>.md`) ; every tutorial and how-to is built on one case of `examples/cases`, whose inputs and data it starts from, and never edits it (terms in `CONTEXT.md`)
     - `.agents/skills/feature-design/SKILL.md`: API and module design rules (summarized in section 5)
     - `.agents/skills/sparse-backend/SKILL.md`: the sparse role every public `PAOFLOW.py` method needs, design notes and memory contract for `src/PAOFLOW/sparse/`. Read it before adding or changing a public `PAOFLOW.py` method or touching the sparse backend
+    - `.agents/skills/benchmarks/SKILL.md`: adding or rerunning a benchmark of PAOFLOW against another code (`docs/benchmarks/<benchmark>/`, data in the release `benchmarks`) and writing its page for users comparing the codes; how the runs are made goes in `docs/internals/benchmarks.md`
     - `.agents/skills/fair-records/SKILL.md`: what a change owes the run record (`paoflow_outputs.json`) and `paoflow-pack`. Read it before adding or renaming an output file, adding a workflow function that writes files, reading a new kind of input file, or touching the recorder, the record schema, the results catalogue or `records/` (`recorder.py`, `pack.py`)
 
     Several developers share these skills. When a request would break a rule in one of them, or the task cannot be done without breaking one, stop before doing that part. Name the skill and the rule, say why the rule exists, and offer the version that follows it. Go ahead with the exception only if the developer explicitly overrides that rule in their reply. An earlier override, one given for another file, or a general "go ahead" does not count. Record the override only in the commit message, never in the file itself: give it in the final report so it can go into the commit message (the learn skill defines the `Override:` trailer its checks read from `git log`).
@@ -120,7 +121,8 @@ user-invocable: true
     docs/                 Sphinx + MyST site (Read the Docs): learn/ (tutorials/, howtos/, theory/; each tutorial
                           and how-to names its base case in its opening tip; examples.md, the catalogue of the
                           cases, is written by conf.py from case.json), studio/ (PAOFLOW Studio), api/,
-                          internals/ (developer notes)
+                          benchmarks/ (PAOFLOW against other codes: one folder per
+                          benchmark with its run script, data in the release benchmarks), internals/ (developer notes)
     .github/              CI workflows; assets_generation/: the integration-test tarballs, and cases/ (build and
                           upload the case data, release case-data)
     ```

@@ -1,0 +1,14 @@
+ &inputcond
+    outdir = './'
+    prefixl = 'al5'
+    prefixs = 'alh'
+    tran_file = 'trans.alh'
+    ikind = 1
+    energy0 = 2.0
+    denergy = -0.01
+    ewind = 1.0
+    epsproj = 1.d-3
+ /
+    1
+    0.0 0.0 1.0
+    901
