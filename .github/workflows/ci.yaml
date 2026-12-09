@@ -292,6 +292,7 @@ jobs:
           - tutorial06
           - plotting
           - projections
+          - fourier-interpolation
           - band-unfolding
           - unfold-large-supercells
           - twisted-bilayer

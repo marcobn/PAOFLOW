@@ -222,6 +222,7 @@ class GPAO:
         cols: Color | list[Color] | None = None,
         legend: bool = True,
         show: bool = True,
+        ax: Axes | None = None,
     ) -> Axes:
         """Plot one or more band structures for comparison.
 
@@ -255,6 +256,10 @@ class GPAO:
             Show the figure (default ``True``). With ``False`` the figure stays
             open, so that you can draw more data on the returned axes, for
             example reference eigenvalues, and show it with ``plt.show()``.
+        ax : matplotlib.axes.Axes, optional
+            Draw into this axis, for example the top panel of a figure whose
+            lower panels show the deviation from a reference, instead of a new
+            figure. ``title`` then becomes the title of the axis.
 
         Returns
         -------
@@ -275,7 +280,9 @@ class GPAO:
                 from .inputs.read_pao_output import read_band_path_PAO
 
                 sym_points = read_band_path_PAO(sym_points)
-        return plot_bands(bands_list, sym_points, title, label, y_lim, cols, labels, legend, show)
+        return plot_bands(
+            bands_list, sym_points, title, label, y_lim, cols, labels, legend, show, ax=ax
+        )
 
     def plot_arpes(
         self,
