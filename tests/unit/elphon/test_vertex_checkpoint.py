@@ -22,7 +22,14 @@ NAT = 2
 
 
 def _grid(n):
-    return np.array([[i / n[0], j / n[1], k / n[2]] for i in range(n[0]) for j in range(n[1]) for k in range(n[2])])
+    return np.array(
+        [
+            [i / n[0], j / n[1], k / n[2]]
+            for i in range(n[0])
+            for j in range(n[1])
+            for k in range(n[2])
+        ]
+    )
 
 
 class _FakeSetup:
@@ -45,7 +52,9 @@ class _FakeSetup:
         nk, nawf = A.shape[2], A.shape[1]
         seed = int(round(1000 * float(member.q_cryst @ np.array([1.0, 7.0, 49.0]))))
         rng = np.random.default_rng(seed)
-        full = rng.standard_normal((nk, nawf, nawf, 3 * NAT)) + 1j * rng.standard_normal((nk, nawf, nawf, 3 * NAT))
+        full = rng.standard_normal((nk, nawf, nawf, 3 * NAT)) + 1j * rng.standard_normal(
+            (nk, nawf, nawf, 3 * NAT)
+        )
         rows = np.arange(nk) if kpoints is None else np.asarray(kpoints, dtype=int)
         return full[rows]
 

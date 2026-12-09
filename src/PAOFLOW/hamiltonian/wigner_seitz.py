@@ -485,8 +485,12 @@ def wigner_seitz_pair_hamiltonian_k(
             gi = pair_images.grid_index[kept]
             # (n_kept, n_I, n_J, nspin): the hoppings of the block at the images of the pair, weighted
             block = hamiltonian_r[
-                rows[None, :, None], columns[None, None, :], gi[:, 0, None, None],
-                gi[:, 1, None, None], gi[:, 2, None, None], :
+                rows[None, :, None],
+                columns[None, None, :],
+                gi[:, 0, None, None],
+                gi[:, 1, None, None],
+                gi[:, 2, None, None],
+                :,
             ]
             block = block * pair_images.weights[kept, site_i, site_j][:, None, None, None]
             block_sum = _phase_sum(
