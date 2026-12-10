@@ -40,6 +40,12 @@ def sphere(points: int, centre: tuple[float, float, float], radius: float) -> np
     return (f1 - centre[0]) ** 2 + (f2 - centre[1]) ** 2 + (f3 - centre[2]) ** 2 - radius**2
 
 
+def periodic_sphere(points: int, centre: tuple[float, float, float], radius: float) -> np.ndarray:
+    """|k - k0|^2 - r^2 with the minimum-image distance (periodic; kink at the antipode of k0)."""
+    grids = fractional_grid(points)
+    return sum(((f - c + 0.5) % 1.0 - 0.5) ** 2 for f, c in zip(grids, centre)) - radius**2
+
+
 @pytest.fixture
 def pocket_bands(tmp_path: Path) -> Path:
     """Bands 1, 2 (Kramers pair: electron pocket at Gamma), 3 (hole pocket at the corner), 4 (empty)."""
@@ -62,6 +68,20 @@ def two_spheres(tmp_path: Path) -> tuple[Path, float]:
     shift = radius + gap / 2
     write_band(folder / 'Fermi_surf_band_1.bxsf', sphere(25, (0.5 - shift, 0.5, 0.5), radius))
     write_band(folder / 'Fermi_surf_band_2.bxsf', sphere(25, (0.5 + shift, 0.5, 0.5), radius))
+    return folder, gap
+
+
+@pytest.fixture
+def two_spheres_across_boundary(tmp_path: Path) -> tuple[Path, float]:
+    """Two spherical pockets facing each other across the zone boundary x = 0, known gap (A^-1)."""
+    folder = tmp_path / 'spheres_boundary'
+    folder.mkdir()
+    radius, gap = 0.135, 0.03
+    shift = radius + gap / 2
+    write_band(folder / 'Fermi_surf_band_1.bxsf', periodic_sphere(25, (shift, 0.5, 0.5), radius))
+    write_band(
+        folder / 'Fermi_surf_band_2.bxsf', periodic_sphere(25, (1.0 - shift, 0.5, 0.5), radius)
+    )
     return folder, gap
 
 
