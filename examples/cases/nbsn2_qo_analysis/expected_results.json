@@ -37,11 +37,11 @@
   "fermi_scan_pairs": 276,
   "fermi_scan_median_ratio": 0.95,
   "min_k_gap_invA": {
-    "11-13": 0.0044,
-    "11-15": 0.0371,
-    "13-15": 0.0097,
-    "15-17": 0.0069
+    "11-13": 0.005,
+    "13-15": 0.0142,
+    "15-17": 0.0059
   },
+  "_min_k_gap_comment": "Updated 11 Dec 2026 for the periodic upsampling of fermi_sheets.sheet_contacts (475872c1); before it, scipy.ndimage.zoom misplaced the periodic images and gave 11-13 0.0044, 11-15 0.0371, 13-15 0.0097, 15-17 0.0069. 11-15 is now beyond max_gap = 0.04. The weak-peak numbers below are unchanged.",
   "weak_combination_rate": 0.484375,
   "weak_combination_harmonics": 24,
   "combination_parents": {

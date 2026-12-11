@@ -111,6 +111,13 @@ jobs:
         run: |
           python -m pytest ${{ matrix.paths }} -m "not slow and not integration" -q --durations=15
 
+      # the bundled NbSn2 quantum-oscillation example against expected_results.json (about 2 min);
+      # it is marked integration, so the unit run above skips it
+      - name: NbSn2 quantum-oscillation example (regression)
+        if: matrix.group == 'core'
+        run: |
+          python -m pytest tests/integration/agentic/qo_analysis -m integration -q --durations=5
+
   projection-tests:
     # the QE saves of tests/integration/projections: PAO bands against the DFT eigenvalues of the
     # saves (projwfc.x and the internal bases), no reference outputs
