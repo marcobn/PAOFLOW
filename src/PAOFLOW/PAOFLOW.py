@@ -4922,7 +4922,10 @@ class PAOFLOW:
         :math:`\\mu(T)` solves
         :math:`\\int g(E) f(E; \\mu, T)\\,dE = N_\\mathrm{elec} - n\\,\\Omega` with the DOS
         :math:`g` of the full k grid (call after :meth:`pao_eigh`), :math:`n` the carrier
-        concentration and :math:`\\Omega` the cell volume.
+        concentration and :math:`\\Omega` the cell volume. :math:`g` sums the spin channels of a
+        collinear run and counts two electrons per state of spin-degenerate bands, one per state
+        of spinor bands (spin-orbit runs) and of each collinear channel; before 11 Dec 2026 it
+        was the last channel with weight two (GitHub issue #210).
         """
         from .boltzmann.do_doping import do_doping
         from .spectrum.do_dos import do_dos, do_dos_adaptive
