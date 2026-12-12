@@ -164,8 +164,9 @@ def matsubara_kernel(
     return {
         'wn': wn,
         'pair_factors': pair_factors.reshape(nstates, nstates * rank),
-        'plus': right[:, difference] + right[:, total],
-        'minus': right[:, difference] - right[:, total],
+        # contiguous: fancy indexing leaves the rank axis fastest and np.matmul then skips BLAS
+        'plus': np.ascontiguousarray(right[:, difference] + right[:, total]),
+        'minus': np.ascontiguousarray(right[:, difference] - right[:, total]),
         'fractions': weights / weights.sum(),
         'coulomb': coulomb_weights(coupling),
         'rank': rank,
@@ -258,7 +259,9 @@ def solve_imag_aniso(
     delta0 : float or array_like, optional
         Initial gap (eV): a scalar, one value per state ``(N,)`` or one per state
         and frequency ``(N, nw)``.  Defaults to ``1.764 k_B Tc`` with the
-        Allen-Dynes ``Tc`` of the isotropic ``a2F``.
+        Allen-Dynes ``Tc`` of the isotropic ``a2F`` and ``mu_star`` referred
+        from ``wscut`` to the top of the phonon band
+        (:func:`~PAOFLOW.elphon.migdal_eliashberg._gap_guess`).
     mix : float, optional
         Anderson mixing parameter.
     nhist : int, optional
@@ -295,7 +298,7 @@ def solve_imag_aniso(
 
     if delta0 is None:
         strength = coupling_strength(coupling)
-        delta0 = _gap_guess(strength['omega'], strength['a2F'], mu_star)
+        delta0 = _gap_guess(strength['omega'], strength['a2F'], mu_star, wscut)
     delta0 = np.asarray(delta0, dtype=float)
     if delta0.ndim == 1:
         delta0 = delta0[:, None]

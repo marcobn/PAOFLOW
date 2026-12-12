@@ -269,8 +269,24 @@ def default_wscut(
     return max(wscut, round(1.2 * float(nu[-1]), 2))
 
 
-def _gap_guess(omega: ArrayLike, a2F: ArrayLike, mu_star: float) -> float:
-    """BCS gap ``1.764 k_B Tc`` from the Allen-Dynes ``Tc`` (EPW ``gap0``), in eV."""
+def _gap_guess(
+    omega: ArrayLike, a2F: ArrayLike, mu_star: float, wscut: float | None = None
+) -> float:
+    """BCS gap ``1.764 k_B Tc`` from the Allen-Dynes ``Tc`` (EPW ``gap0``), in eV.
+
+    With ``wscut``, ``mu_star`` (the Coulomb pseudopotential of the Matsubara
+    cutoff) is first referred to the top of the phonon band ``w_ph``,
+    ``mu* / (1 + mu* ln(wscut / w_ph))`` (Morel-Anderson), the scale at which the
+    Allen-Dynes formula reads it.  Without the rescaling a cutoff far above the
+    phonons gives a start much smaller than the gap, and the iterations can end on
+    the normal-state root ``Delta = 0`` (NbSn2, wscut 0.5 eV, mu* 0.266: start
+    0.06 meV against a converged 0.40 meV).
+    """
+    if wscut is not None:
+        omega_arr, a2F_arr = np.asarray(omega, dtype=float), np.asarray(a2F, dtype=float)
+        w_ph = omega_arr[a2F_arr > 1.0e-3 * a2F_arr.max()].max()
+        if wscut > w_ph:
+            mu_star = mu_star / (1.0 + mu_star * np.log(wscut / w_ph))
     tc_allen_dynes = allen_dynes_tc(omega, a2F, mu_star)
     return 1.764 * KB_EV * tc_allen_dynes if tc_allen_dynes > 0.0 else 1.0e-3
 
@@ -436,7 +452,9 @@ def solve_imag_iso(
         Convergence threshold (EPW ``conv_thr_iaxis``).
     delta0 : float or array_like, optional
         Initial gap (eV), scalar or one value per Matsubara frequency.  Defaults
-        to ``1.764 k_B Tc`` with the Allen-Dynes ``Tc`` of ``a2F``.
+        to ``1.764 k_B Tc`` with the Allen-Dynes ``Tc`` of ``a2F`` and
+        ``mu_star`` referred from ``wscut`` to the top of the phonon band
+        (:func:`_gap_guess`).
     mix : float, optional
         Anderson mixing parameter (default 0.7, EPW's ``broyden_beta``).
     nhist : int, optional
@@ -481,7 +499,7 @@ def solve_imag_iso(
         return pi_t / Z * (pairing_kernel @ (gap / root)), Z
 
     if delta0 is None:
-        delta0 = _gap_guess(omega, a2F, mu_star)
+        delta0 = _gap_guess(omega, a2F, mu_star, wscut)
     gap_trial = np.broadcast_to(np.asarray(delta0, dtype=float), wn.shape).copy()
     gap_mapped, Z, iteration, converged = anderson_fixed_point(
         gap_map, gap_trial, nsiter, conv_thr, mix, nhist

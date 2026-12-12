@@ -192,3 +192,24 @@ def test_default_wscut_follows_the_phonon_spectrum() -> None:
     # EPW tutorial 04: 0.1 eV for Pb (phonons up to 9 meV), 0.5 eV for MgB2 (100 meV).
     assert me.default_wscut(*_einstein(1.0, w_e=0.009)) == pytest.approx(0.1)
     assert me.default_wscut(*_einstein(0.6, w_e=0.1)) == pytest.approx(0.5)
+
+
+def test_default_start_reaches_the_gap_with_a_cutoff_far_above_the_phonons() -> None:
+    # Einstein lambda 0.7 at 10 meV, wscut 0.5 eV, mu* 0.25: 1.764 k_B Tc(Allen-Dynes) at the
+    # solver's mu* is 0.085 meV and the iterations end on the normal-state root Delta = 0.  With mu*
+    # referred to the top of the phonon band, mu* / (1 + mu* ln(wscut / w_ph)), the start is
+    # 0.49 meV and they reach the gap (0.48 meV).
+    omega, a2F = _einstein(0.7, w_e=0.01, width=2.0e-4)
+    mu, wscut, T = 0.25, 0.5, 1.0
+    w_ph = omega[a2F > 1.0e-3 * a2F.max()].max()
+    mu_ph = mu / (1.0 + mu * np.log(wscut / w_ph))
+    bcs = 1.764 * KB
+    assert me._gap_guess(omega, a2F, mu) == pytest.approx(bcs * me.allen_dynes_tc(omega, a2F, mu))
+    assert me._gap_guess(omega, a2F, mu, wscut) == pytest.approx(
+        bcs * me.allen_dynes_tc(omega, a2F, mu_ph)
+    )
+    assert me._gap_guess(omega, a2F, mu, 0.5 * w_ph) == pytest.approx(me._gap_guess(omega, a2F, mu))
+    gap = me.solve_imag_iso(omega, a2F, T, mu, wscut)['delta']
+    ref = me.solve_imag_iso(omega, a2F, T, mu, wscut, delta0=1.0e-3)['delta']
+    assert gap[0] > 4.0e-4
+    np.testing.assert_allclose(gap, ref, atol=1.0e-3 * np.abs(ref).max())
