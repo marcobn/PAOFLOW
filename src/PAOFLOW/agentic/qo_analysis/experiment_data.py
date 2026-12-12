@@ -237,7 +237,8 @@ def digitize_fft_map(
         # The colour bar resolves magnitudes in steps of vmax / (bar length); most of the profile is
         # plateaus of exactly equal values, and find_peaks takes a 1-ulp bump on a plateau for a peak.
         # Snapping to half a step keeps the plateaus flat whatever the platform's last-bit rounding
-        # (x86-64 and arm64 differed by 4 of 352 peaks on the NbSn2 example before, 11 Dec 2026).
+        # It did not remove the difference of the NbSn2 example between the x86-64 CI runner (348
+        # peaks) and arm64 (352), whose cause is not identified (11 Dec 2026).
         profile = np.round(profile / half_step) * half_step
         peak_index, properties = find_peaks(profile, prominence=prominence, distance=8)
         frequencies = pixel_to_frequency(np.arange(low, high))

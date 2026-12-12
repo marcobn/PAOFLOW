@@ -41,6 +41,6 @@ The calculation folders are only read: outputs go to `projects/<system>/`, and n
 
 `../../examples/cases/nbsn2_qo_analysis/` is the October 2026 NbSn2 analysis on bundled data (a digitised torque map; the raw sweeps are not public):
 - `main.py` (SOC) and `main_sr.py` (scalar-relativistic);
-- `expected_results.json`, checked by `tests/integration/agentic/qo_analysis` (run in CI).
+- `expected_results.json`, the numbers `main.py` gives on arm64 macOS. They are not a test: on the x86-64 Linux CI runner the digitisation finds 348 peaks instead of 352 and the weak-combination rate is 0.492 instead of 0.484. The workflow is tested on a model metal (`tests/unit/agentic/qo_analysis/test_model_metal.py`).
 
 Run `python main.py` there to see every stage end to end without an agent.

@@ -1,5 +1,5 @@
 {
-  "_comment": "Reference numbers of the NbSn2 example (SOC run unless stated), used by tests/integration/agentic/qo_analysis.",
+  "_comment": "Reference numbers of the NbSn2 example (SOC run unless stated), from main.py on arm64 macOS. Not a test: on the x86-64 Linux CI runner the digitisation gives 348 peaks and a weak_combination_rate of 0.492 (11 Dec 2026). The workflow is tested on a model metal, tests/unit/agentic/qo_analysis/test_model_metal.py.",
   "degenerate_groups": [
     [
       11,

@@ -31,36 +31,9 @@ def test_text_parser_handles_common_forms():
     assert parsed.loc['delta2', 'freq_T'] == 2194.0
 
 
-def synthetic_map(path, peaks_by_angle, width=3.0):
-    """F on x (log, 10 T at x=100, 10 kT at x=700), angle on y (0 deg at y=280, 90 at y=100),
-    colour bar in column 800 (value 0 at y=300, vmax at y=20); Gaussian peaks of ``width`` pixels."""
-    import matplotlib
-
-    cmap = matplotlib.colormaps['jet']
-    image = np.zeros((320, 820, 3), np.uint8)
-    rows = np.arange(20, 301)
-    image[rows, 795:806] = (np.array([cmap((300 - y) / 280)[:3] for y in rows]) * 255).astype(
-        np.uint8
-    )[:, None, :]
-    background = (np.array(cmap(0.0)[:3]) * 255).astype(np.uint8)
-    image[90:300, 100:701] = background
-    for angle, frequencies in peaks_by_angle.items():
-        row = int(round(280 - 2 * angle))
-        x = np.arange(100, 701)
-        value = np.zeros(x.size)
-        for f in frequencies:
-            centre = 100 + 600 * (np.log10(f) - 1) / 3
-            value = np.maximum(value, 0.8 * np.exp(-0.5 * ((x - centre) / width) ** 2))
-        colours = (np.array([cmap(v)[:3] for v in value]) * 255).astype(np.uint8)
-        image[row - 4 : row + 5, 100:701] = colours[None, :, :]
-    from PIL import Image
-
-    Image.fromarray(image).save(path)
-
-
-def test_digitiser_recovers_known_peaks(tmp_path):
+def test_digitiser_recovers_known_peaks(tmp_path, fft_map):
     truth = {0: [102.0, 978.0], 45: [255.0, 1240.0], 90: [312.0, 2184.0]}
-    synthetic_map(tmp_path / 'map.png', truth)
+    fft_map(tmp_path / 'map.png', truth)
     peaks = digitize_fft_map(tmp_path / 'map.png', frequency_axis='x', frequency_pixels=(100, 700),
                              frequency_values=(10.0, 10000.0), angle_pixels=(280, 100), angle_values=(0.0, 90.0),
                              data_pixel_range=(100, 700), colorbar=dict(x=800, y0=300, y1=20, vmax=1.0),
@@ -75,12 +48,12 @@ def test_digitiser_recovers_known_peaks(tmp_path):
     assert validate_digitization(peaks, lk).ok.all()
 
 
-def test_digitiser_is_insensitive_to_last_bit_rounding(tmp_path, monkeypatch):
-    """Flat-topped peaks are plateaus of one colour; a 1-ulp bump moves the maximum along the plateau,
-    so platforms whose rounding differs in the last bit found other peaks (the NbSn2 example: 348 on
-    the x86-64 CI runner, 352 on arm64, 11 Dec 2026). Ulp noise on the profile must not change them."""
+def test_digitiser_is_insensitive_to_last_bit_rounding(tmp_path, monkeypatch, fft_map):
+    """Flat-topped peaks are plateaus of one colour, and a 1-ulp bump on a plateau is a peak for
+    find_peaks, so the peaks could depend on the last-bit rounding of the platform. Ulp noise on the
+    profile must not change them."""
     truth = {0: [102.0, 978.0], 45: [255.0, 1240.0], 90: [312.0, 2184.0]}
-    synthetic_map(tmp_path / 'map.png', truth, width=10.0)
+    fft_map(tmp_path / 'map.png', truth, width=10.0)
     options = dict(frequency_axis='x', frequency_pixels=(100, 700), frequency_values=(10.0, 10000.0),
                    angle_pixels=(280, 100), angle_values=(0.0, 90.0), data_pixel_range=(100, 700),
                    colorbar=dict(x=800, y0=300, y1=20, vmax=1.0), angles=[0, 45, 90], prominence=0.2)  # fmt: skip
