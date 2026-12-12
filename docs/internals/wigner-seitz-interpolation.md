@@ -35,6 +35,18 @@ The code is in `src/PAOFLOW/hamiltonian/wigner_seitz.py`:
   `interpolated_hamiltonian` for each choice: on silicon (12³ mesh) to 8e-14 eV at 16³ (zero padding) and 9e-14 eV
   at 20³ (`'wigner_seitz'`). `charge_neutral_fermi_level(interpolation=...)` counts these bands (see the
   [non-linear optics note](nonlinear-optics.md), "The Fermi level of a metal").
+- **The k derivatives of the grid follow the same split (11 Dec 2026, GitHub issue #209).**
+  - The problem: `do_gradient` and `do_d2Hd2k_ij` multiplied by `Rfft`, which keeps the single image −N/2 of the
+    Nyquist index. On a grid padded along every even axis the Nyquist planes hold no hopping, and nothing changes.
+    Where the derivatives are taken on an unpadded even axis (on the DFT grid, or `nfft_i = nk_i`), dH/dk had an
+    anti-Hermitian error and d²H/dk_i dk_j a spurious mixed term. The Hermitized `pksp` hid the first, but the
+    raw dH/dk entered the interband term of the band curvature. The reporter's dispersion on a 4³ grid gave
+    ±28.6 eV bohr² for a mixed curvature that is zero; a two-orbital fcc model gave errors of up to 23 eV bohr²
+    in every component.
+  - The fix: both kernels now use the image averages (`utils/get_R_grid_fft.nyquist_averaged_vectors`,
+    `nyquist_averaged_product`), so the unpadded and the padded grid give the same derivatives at common
+    k-points. The sparse backend already split the Nyquist planes (`split_nyquist_axis`).
+  - Tests: `tests/unit/hamiltonian/test_nyquist_derivatives.py`.
 
 The image search works per grid index (`N³ (2 span + 1)³` candidates), so its memory grows linearly with the grid.
 It takes 7 ms for a 12³ mesh and 60 ms for 24³. It returns the same images and weights as

@@ -16,14 +16,16 @@ transform carries the ``1/N`` factor.  Grid index ``[i, j, k]`` is the point
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 import scipy.fft
 from numpy.typing import NDArray
 from scipy.io import FortranFile
 
-from ..utils.parallel_resources import core_budget
+from ..utils.parallel_resources import core_budget, split_over_threads
 
 
 @dataclass(frozen=True)
@@ -164,9 +166,11 @@ def periodic_part_on_grid(
     box = np.zeros((nb,) + tuple(int(n) for n in fft_grid), dtype=np.complex128)
     i1, i2, i3 = box_indices(miller, fft_grid)
     box[:, i1, i2, i3] = coefficients
-    # threaded over this rank's core budget (scipy.fft and numpy.fft are both pocketfft)
-    u_r = scipy.fft.ifftn(box, axes=(1, 2, 3), workers=core_budget())
-    return u_r * (box.shape[1] * box.shape[2] * box.shape[3])
+    # threaded over this rank's core budget (scipy.fft and numpy.fft are both pocketfft);
+    # norm='forward' leaves the inverse transform unscaled, so no pass over the grid for N
+    return scipy.fft.ifftn(
+        box, axes=(1, 2, 3), workers=core_budget(), norm='forward', overwrite_x=True
+    )
 
 
 def project_on_plane_waves(
@@ -193,8 +197,8 @@ def project_on_plane_waves(
     ndarray, shape ``(..., npw)``, complex
         ``(1/N) sum_r f(r) exp(-i (G'' - G0).r)``.
     """
-    n = int(np.prod(fft_grid))
-    spectrum = scipy.fft.fftn(fields, axes=(-3, -2, -1), workers=core_budget()) / n
+    # norm='forward' puts the 1/N inside the transform (no separate pass over the spectrum)
+    spectrum = scipy.fft.fftn(fields, axes=(-3, -2, -1), workers=core_budget(), norm='forward')
     shifted = miller - np.asarray(umklapp, dtype=int).reshape(3, 1)
     i1, i2, i3 = box_indices(shifted, fft_grid)
     return spectrum[..., i1, i2, i3]
@@ -241,20 +245,65 @@ def local_potential_on_sphere(
     and a 120^3 grid).  Here the bands are taken in blocks of at most ``max_bytes`` of fields
     and the potentials in as many as fit beside them; every entry is computed by the same
     transforms, so the result does not depend on the blocking.
+
+    Only the FFTs are threaded by scipy, so the passes over the grid around them are threaded
+    here as well (numpy releases the GIL): the product ``dV_c(r) u_n(r)`` is split over
+    :func:`~PAOFLOW.utils.parallel_resources.core_budget` threads, the ``1/N`` of the forward
+    transform is applied inside it (``norm='forward'``), and the two grid buffers are allocated
+    once and transformed in place.  At the sizes of the NbSn2 spin-orbit vertex (120^3 grid, 224
+    functions, 36 modes; 16 threads of an Apple M2 Ultra) the serial passes took three quarters of
+    the time of one product, and on Lonestar6 a rank with 64 threads ran on one core for most of
+    the build; one spinor component of one k-point went from about 70 s to 10 s.
     """
     ncomp, nbands = potential.shape[0], coefficients.shape[0]
-    field_bytes = np.dtype(np.complex128).itemsize * int(np.prod(fft_grid))
+    grid = tuple(int(n) for n in fft_grid)
+    npts = int(np.prod(grid))
+    field_bytes = np.dtype(np.complex128).itemsize * npts
     nfields = max(1, int(max_bytes) // field_bytes)
     band_block = min(nbands, nfields)
     comp_block = max(1, min(ncomp, nfields // band_block))
-    out = np.empty((ncomp, nbands, miller_kq.shape[1]), dtype=np.complex128)
-    for b0 in range(0, nbands, band_block):
-        u_r = periodic_part_on_grid(coefficients[b0 : b0 + band_block], miller_k, fft_grid)
-        for c0 in range(0, ncomp, comp_block):
-            out[c0 : c0 + comp_block, b0 : b0 + band_block] = project_on_plane_waves(
-                potential[c0 : c0 + comp_block, None] * u_r[None], miller_kq, fft_grid, umklapp
-            )
+    workers = core_budget()
+    # flat grid indices of the k sphere (scatter) and of the shifted k + q sphere (gather)
+    src = np.ravel_multi_index(box_indices(miller_k, grid), grid)
+    shifted = miller_kq - np.asarray(umklapp, dtype=int).reshape(3, 1)
+    dst = np.ravel_multi_index(box_indices(shifted, grid), grid)
+    pot = np.ascontiguousarray(potential, dtype=np.complex128).reshape(ncomp, npts)
+    out = np.empty((ncomp, nbands, dst.size), dtype=np.complex128)
+    box = np.empty((band_block, npts), dtype=np.complex128)
+    fields = np.empty((comp_block, band_block, npts), dtype=np.complex128)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for b0 in range(0, nbands, band_block):
+            nb = min(band_block, nbands - b0)
+            u = box[:nb]
+            split_over_threads(pool, workers, npts, partial(_zero_columns, u))
+            u[:, src] = coefficients[b0 : b0 + nb]
+            u_r = scipy.fft.ifftn(
+                u.reshape((nb,) + grid), axes=(1, 2, 3), workers=workers, norm='forward',
+                overwrite_x=True,
+            ).reshape(nb, npts)  # fmt: skip
+            for c0 in range(0, ncomp, comp_block):
+                nc = min(comp_block, ncomp - c0)
+                f = fields[:nc, :nb]
+                product = partial(_multiply_columns, pot[c0 : c0 + nc, None], u_r[None], f)
+                split_over_threads(pool, workers, npts, product)
+                spectrum = scipy.fft.fftn(
+                    f.reshape((nc, nb) + grid), axes=(-3, -2, -1), workers=workers,
+                    norm='forward', overwrite_x=True,
+                ).reshape(nc, nb, npts)  # fmt: skip
+                out[c0 : c0 + nc, b0 : b0 + nb] = spectrum[:, :, dst]
     return out
+
+
+def _zero_columns(array: NDArray[np.complex128], cols: slice) -> None:
+    """``array[..., cols] = 0`` (one thread's share of the grid)."""
+    array[..., cols].fill(0.0)
+
+
+def _multiply_columns(
+    a: NDArray[np.complex128], b: NDArray[np.complex128], out: NDArray[np.complex128], cols: slice
+) -> None:
+    """``out[..., cols] = a[..., cols] * b[..., cols]`` with broadcasting (one thread's share)."""
+    np.multiply(a[..., cols], b[..., cols], out=out[..., cols])
 
 
 def interpolate_to_grid(

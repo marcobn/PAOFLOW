@@ -162,15 +162,8 @@ def test_second_derivatives_match_dense_d2Hd2k_on_interpolated_mesh():
     ``do_d2Hd2k_ij`` on an interpolated mesh, the dense pipeline's own route
     (zero_pad -> ``Rfft`` of the fine grid): -(alat R_i + D_i)(alat R_j + D_j)
     H(R) per bond, at every point of the fine grid tested, on and off the
-    base grid.
-
-    Not on the base grid itself: a bond with two or three Nyquist components
-    has 4 or 8 images in the split plan but 2 in the dense grid, and a
-    quantity quadratic in R averages differently over them (first
-    derivatives, linear in R, do not care).  zero_pad moves the base Nyquist
-    plane inside the fine grid, so after interpolation, which every
-    production mesh has, the two conventions coincide.  The first-order
-    matrices must be those of ``assemble_derivatives``."""
+    base grid (the base grid itself: next test).  The first-order matrices
+    must be those of ``assemble_derivatives``."""
     from PAOFLOW.hamiltonian.do_d2Hd2k import IJ_PAIRS, do_d2Hd2k_ij
     from PAOFLOW.utils.get_R_grid_fft import get_R_grid_fft
     from PAOFLOW.utils.zero_pad import zero_pad
@@ -190,7 +183,7 @@ def test_second_derivatives_match_dense_d2Hd2k_on_interpolated_mesh():
     get_R_grid_fft(dc, nf1, nf2, nf3)
     HR = HR.reshape(NAWF * NAWF, nf1, nf2, nf3, 1) * 1j * ALAT
     Dnm = arrays['Dnm'].reshape(NAWF * NAWF, 3)
-    dense = [do_d2Hd2k_ij(HR, Dnm, arrays['Rfft'], ALAT, 1, i, j) for i, j in IJ_PAIRS]
+    dense = [do_d2Hd2k_ij(HR, Dnm, arrays['a_vectors'], ALAT, 1, i, j) for i, j in IJ_PAIRS]
 
     for i, j, k in [(0, 0, 0), (4, 2, 6), (1, 0, 0), (3, 5, 7), (7, 2, 1)]:
         kfrac = np.array([i / nf1, j / nf2, k / nf3])
@@ -200,6 +193,32 @@ def test_second_derivatives_match_dense_d2Hd2k_on_interpolated_mesh():
         assert (hk != hk1).nnz == 0
         assert all((a != b).nnz == 0 for a, b in zip(dhk, dhk1))
         assert len(d2hk) == 6
+        for ij in range(6):
+            ref = dense[ij][:, :, n, 0]
+            assert np.allclose(d2hk[ij].toarray(), ref, atol=1e-10 * np.abs(ref).max())
+
+
+def test_second_derivatives_match_dense_d2Hd2k_on_the_base_grid():
+    """The same parity on the base grid, without interpolation, where bonds sit on the Nyquist planes.
+
+    The sparse plan splits a bond with one, two or three Nyquist components into 2, 4 or 8 images at
+    equal weight; the dense kernel averages the coordinate products over the same images
+    (``nyquist_averaged_product``).  Until 11 Dec 2026 it multiplied the single image ``-N/2`` of
+    ``Rfft``, so the quadratic terms differed here (GitHub issue #209)."""
+    from PAOFLOW.hamiltonian.do_d2Hd2k import IJ_PAIRS, do_d2Hd2k_ij
+
+    rng = np.random.default_rng(29)
+    dc, _ = _make_dc(rng)
+    arrays, _ = dc.data_dicts()
+    sph = SparseHamiltonian.from_data_controller(dc, threshold=0.0)
+    nk1, nk2, nk3 = NK
+    HR = arrays['HRs'][..., 0].reshape(NAWF * NAWF, nk1, nk2, nk3, 1) * 1j * ALAT
+    Dnm = arrays['Dnm'].reshape(NAWF * NAWF, 3)
+    dense = [do_d2Hd2k_ij(HR, Dnm, arrays['a_vectors'], ALAT, 1, i, j) for i, j in IJ_PAIRS]
+    for i, j, k in [(0, 0, 0), (2, 2, 2), (1, 2, 3), (2, 0, 1), (3, 3, 2)]:
+        kfrac = np.array([i / nk1, j / nk2, k / nk3])
+        n = k + j * nk3 + i * nk2 * nk3
+        _, _, d2hk = sph.assemble_derivatives(kfrac, sign=-1, order=2)
         for ij in range(6):
             ref = dense[ij][:, :, n, 0]
             assert np.allclose(d2hk[ij].toarray(), ref, atol=1e-10 * np.abs(ref).max())

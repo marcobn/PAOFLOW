@@ -121,7 +121,7 @@ def do_band_curvature(data_controller):
     ----------
     data_controller : DataController
         Object providing ``data_arrays`` and ``data_attributes``.
-        Required arrays: ``Hksp``, ``Rfft``, ``E_k``, ``dHksp``, ``Dnm``,
+        Required arrays: ``Hksp``, ``a_vectors``, ``E_k``, ``dHksp``, ``Dnm``,
         ``v_k``, ``degen``.
         Required attributes: ``bnd``, ``nawf``, ``alat``, ``npool``.
 
@@ -206,7 +206,7 @@ def do_band_curvature(data_controller):
 
     for ij, (ipol, jpol) in enumerate(IJ_PAIRS):
         d2Hksp = do_d2Hd2k_ij(
-            ary['Hksp'], Dnm, ary['Rfft'], attr['alat'], attr['npool'], ipol, jpol
+            ary['Hksp'], Dnm, ary['a_vectors'], attr['alat'], attr['npool'], ipol, jpol
         )
         for ispin in range(d2Ed2k.shape[3]):
             for ik in range(d2Ed2k.shape[1]):

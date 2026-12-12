@@ -646,7 +646,7 @@ class CoarseVertexSetup:
         else:
             kpg_kq = kpg_kq + (kq_cart - kq_stored)
             beta_kq = self.kb.at(kpg_kq, self.tau_alat, self.tpiba)
-        dvpsi += nonlocal_perturbation(
+        nonlocal_perturbation(
             self.kb,
             c_k,
             k_plus_g_cart(blk_k, self.bg),
@@ -655,8 +655,9 @@ class CoarseVertexSetup:
             self.tpiba,
             beta_k=self.projectors(ik),
             beta_kq=beta_kq,
+            add_to=dvpsi,
         )
-        return np.einsum('mG,cnG->cmn', np.conj(c_kq), dvpsi)
+        return bra_contraction(c_kq, dvpsi)
 
     def band_vertex_at_q(
         self, member: StarMember, bands: Sequence[int] | None = None
@@ -863,6 +864,35 @@ def rotate_pao_vertex(
             )
         out[jk] = np.conj(modes) if member.time_reversed else modes
     return out
+
+
+def bra_contraction(
+    bra: NDArray[np.complex128], kets: NDArray[np.complex128]
+) -> NDArray[np.complex128]:
+    """``<bra_m | ket_{c n}>`` over the plane-wave index, as one matrix product.
+
+    Parameters
+    ----------
+    bra : ndarray ``(n_left, npw)``, complex
+        Coefficients of the bra functions.
+    kets : ndarray ``(nc, n_right, npw)``, complex
+        For instance ``dV_c |chi_n>`` on the same sphere.
+
+    Returns
+    -------
+    ndarray ``(nc, n_left, n_right)``, complex
+        ``np.einsum('mG,cnG->cmn', np.conj(bra), kets)``.
+
+    Notes
+    -----
+    ``np.einsum`` without ``optimize`` runs this contraction in its own single-threaded loop; at
+    the sizes of the NbSn2 spin-orbit vertex (224 functions, 36 modes, 46,000 coefficients) that
+    was 72 s of every k-point on 16 threads of an Apple M2 Ultra, against 0.6 s for the threaded
+    BLAS product used here.
+    """
+    nc, n_right, npw = kets.shape
+    prod = np.conj(bra) @ np.reshape(kets, (nc * n_right, npw)).T  # (n_left, nc * n_right)
+    return prod.reshape(bra.shape[0], nc, n_right).transpose(1, 0, 2)
 
 
 def k_blocks(nk: int, nparts: int) -> list[NDArray[np.int_]]:

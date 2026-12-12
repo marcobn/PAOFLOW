@@ -4,6 +4,24 @@ from io import StringIO
 import numpy as np
 
 
+def upf_flag(value: str) -> bool:
+    """A logical attribute of a UPF v2 header, however the generator spelled it.
+
+    Parameters
+    ----------
+    value : str
+        The attribute text: ``'T'`` / ``'F'`` (PseudoDojo, ONCVPSP and pslibrary files written by
+        QE's ``upflib``), ``'.true.'`` / ``'.false.'`` (Fortran) or ``'true'`` / ``'false'``
+        (``ld1.x`` of older QE versions), in any case and with surrounding blanks.
+
+    Returns
+    -------
+    bool
+        True for ``T``, ``.true.`` and ``true``; False otherwise.
+    """
+    return value.strip().strip('.').lower() in ('t', 'true')
+
+
 # read UPF utility from Davide Ceresoli
 class UPF:
     r"""Parser for Unified Pseudopotential Format (UPF) files.
@@ -27,7 +45,8 @@ class UPF:
         Pseudopotential type (``'NC'`` for norm-conserving, ``'US'`` for
         ultrasoft).
     nlcc : bool
-        Whether non-linear core correction is present.
+        Whether non-linear core correction is present (``core_correction`` of a v2 header read by
+        :func:`upf_flag`: ``T``, ``.true.`` or ``true``).
     qexc : str
         Exchange-correlation functional label.
     val : float
@@ -220,20 +239,28 @@ class UPF:
 
         # TODO: GIPAW data
 
-    def _read_upf_v2(self, root):
+    def _read_upf_v2(self, root: ET.Element) -> None:
         """Read a UPF v2 pseudopotential.
 
         Parameters
         ----------
         root : xml.etree.ElementTree.Element
             Root element of the parsed UPF XML tree.
+
+        Returns
+        -------
+        None
+            Sets the header attributes (``nlcc`` from ``core_correction`` by :func:`upf_flag`),
+            the mesh, the local potential, the pseudo-orbitals and the nonlocal data.
         """
 
         # parse header
         h = root.find('PP_HEADER').attrib
         self.element = h['element']
         self.type = h['pseudo_type']
-        self.nlcc = h['core_correction'] == 'true'
+        # PseudoDojo and most pslibrary files write "T": until 11 Dec 2026 only "true" was accepted,
+        # and basis_gen solved their radial functions without the core density (GitHub issue #232)
+        self.nlcc = upf_flag(h['core_correction'])
         self.qexc = h['functional']
         self.val = float(h['z_valence'])
         self.lmax = int(h['l_max'])

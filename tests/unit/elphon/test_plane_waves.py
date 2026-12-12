@@ -73,3 +73,22 @@ def test_local_potential_on_sphere_blocks_match_direct_product(nfields):
     )
     assert blocked.shape == (5, 7, 4)
     assert np.abs(blocked - direct).max() < 1e-13 * np.abs(direct).max()
+
+
+@pytest.mark.parametrize('threads', ['1', '2', '5'])
+def test_local_potential_on_sphere_any_thread_count(monkeypatch, threads):
+    """The threaded passes over the grid (zeroing, product) give the direct product for any core budget."""
+    monkeypatch.setenv('LOKY_MAX_CPU_COUNT', threads)
+    rng = np.random.default_rng(4)
+    nr = (6, 5, 7)
+    mill_k = np.array([[0, 1, -1, 2, 0], [0, 0, 1, -2, 2], [0, 1, 1, 0, -3]])
+    mill_kq = np.array([[0, -1, 1, 0], [1, 0, 2, -1], [0, 2, -1, 1]])
+    pot = rng.standard_normal((4,) + nr) + 1j * rng.standard_normal((4,) + nr)
+    c = rng.standard_normal((7, 5)) + 1j * rng.standard_normal((7, 5))
+    g0 = np.array([0, 1, 0])
+    direct = project_on_plane_waves(
+        pot[:, None] * periodic_part_on_grid(c, mill_k, nr)[None], mill_kq, nr, g0
+    )
+    # blocks of 3 bands (the last one partial) and 1 mode at a time
+    blocked = local_potential_on_sphere(pot, c, mill_k, mill_kq, nr, g0, max_bytes=3 * 16 * 210)
+    assert np.abs(blocked - direct).max() < 1e-13 * np.abs(direct).max()
