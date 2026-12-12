@@ -177,7 +177,10 @@ def digitize_fft_map(
     -----
     Pixel colours are mapped to magnitude through the colour bar (nearest colour).
     Dark grey contour lines (R=G=B < 110) are masked and interpolated over; the light
-    grey used for the top of the scale is kept.
+    grey used for the top of the scale is kept. The profile is snapped to half the magnitude
+    step of one colour-bar pixel before the peak search, so that its plateaus of equal colour
+    stay exactly flat on every platform (a last-bit bump on a plateau is a peak for
+    ``find_peaks``).
     """
     from PIL import Image
     from scipy.signal import find_peaks
@@ -205,6 +208,7 @@ def digitize_fft_map(
             return 10 ** (np.log10(f_val[0]) + fraction * (np.log10(f_val[1]) - np.log10(f_val[0])))
         return f_val[0] + fraction * (f_val[1] - f_val[0])
 
+    half_step = 0.5 * vmax / (positions.size - 1)  # half the magnitude step of one colour-bar pixel
     nudges = {str(key): float(value) for key, value in (pixel_nudges or {}).items()}
     low, high = (int(value) for value in data_pixel_range)
     prominence = 0.04 * vmax if prominence is None else float(prominence)
@@ -230,6 +234,11 @@ def digitize_fft_map(
             profile = np.nanmedian(magnitude, axis=0)
         valid = np.isfinite(profile)
         profile = np.interp(np.arange(profile.size), np.flatnonzero(valid), profile[valid])
+        # The colour bar resolves magnitudes in steps of vmax / (bar length); most of the profile is
+        # plateaus of exactly equal values, and find_peaks takes a 1-ulp bump on a plateau for a peak.
+        # Snapping to half a step keeps the plateaus flat whatever the platform's last-bit rounding
+        # (x86-64 and arm64 differed by 4 of 352 peaks on the NbSn2 example before, 11 Dec 2026).
+        profile = np.round(profile / half_step) * half_step
         peak_index, properties = find_peaks(profile, prominence=prominence, distance=8)
         frequencies = pixel_to_frequency(np.arange(low, high))
         for index, peak_prominence in zip(peak_index, properties['prominences']):
