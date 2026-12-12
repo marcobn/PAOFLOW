@@ -11,6 +11,7 @@ overlay on the experimental map and per_angle_listing.txt:
 4. Write <project folder>/data/branch_assignments.csv (include unassigned experimental branches) and re-run
    `sweep_comparison(assignments=...)` so the overlay shows the labels.
 Summarise as a table and list the unexplained branches in priority order.
+Take the harmonics out before step 1 (playbook, Stage 3).
 ```
 
-**Check:** no assignment rests on a single angle; the unexplained list is honest.
+**Check:** no assignment rests on a single angle; the unexplained list is honest. If we agreed on a qualitative comparison, use `18_qualitative_overlay.md` for the deliverable; the rates of step 1 stay in the internal report.

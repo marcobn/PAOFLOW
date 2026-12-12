@@ -135,6 +135,23 @@ Norm-conserving tables are unchanged within 0.01 (GeS: same 26 bands above 0.95)
 `tests/unit/test_basis_gen_uspp_paw.py` (Ga PAW: pseudo-orbitals returned, ghosts excluded,
 core rule) and `tests/unit/projection/test_basis_from_sources.py`.
 
+**The core density in the solver's V_xc (fixed 11 Dec 2026, GitHub issue #232).** The solver
+adds the pseudised core density to $V_{xc}$ when the pseudopotential carries a non-linear core
+correction (`upf.nlcc`). The UPF v2 reader accepted only `core_correction="true"`, the spelling
+of older `ld1.x`; PseudoDojo, ONCVPSP and most pslibrary files write `"T"` (146 of the 171 v2
+files of `PSEUDOS/`), so their shells were solved without the core density. `upf_flag` now reads
+`T`, `.true.` and `true` in any case.
+- **Shells returned as stored** (the pseudo-orbitals, since 28 October 2026) were never
+  affected.
+- **Solved shells** move as follows with the core density:
+  - the added empty shells: 1 − overlap ≤ 9×10⁻⁴ and energies 1–6 mHa lower (Fe 4p 4d 5s,
+    Pt 6p 6d 7s, Si 3d 4s 4p, Cr, Sb, Ga);
+  - with `--solve-all` (and in releases up to 3.0.1, which solved every shell), the semicore
+    and valence shells too: up to −0.24 Ha (Pt 5s) and 1 − overlap 2.5×10⁻³ (Ga 3d).
+- `BASIS_PS` tables written before the fix differ from new ones in the solved shells only.
+
+Tests: `tests/unit/inputs/test_read_upf_core_correction.py`.
+
 ### Spin-orbit coupling: the spinor augmentation
 
 With fully relativistic ultrasoft / PAW pseudopotentials (`lspinorb`, `npol = 2`) the charges

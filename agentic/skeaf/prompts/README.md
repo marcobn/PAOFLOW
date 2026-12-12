@@ -15,12 +15,16 @@ Copy a prompt, replace the `<...>` placeholders, and paste it to the agent (e.g.
 | 08 | `08_fermi_level_scan.md` | test E_F sensitivity (requests or analyses shifted runs) |
 | 09 | `09_soc_vs_sr.md` | compare SOC and scalar-relativistic runs |
 | 10 | `10_missing_or_empty_band.md` | a band is missing or its file is empty |
-| 11 | `11_breakdown.md` | magnetic-breakdown analysis (gap map → open check → network) |
-| 12 | `12_weak_peaks_and_mixing.md` | are weak peaks breakdown or frequency mixing? |
+| 11 | `11_breakdown.md` | magnetic-breakdown analysis (gap map → open check → network → comparison) |
+| 12 | `12_weak_peaks_and_mixing.md` | are weak peaks breakdown, harmonics or frequency mixing? |
 | 13 | `13_collaborator_package.md` | produce a self-contained package for experimental collaborators |
 | 14 | `14_challenge_and_review.md` | make the agent re-test its own claims |
 | 15 | `15_resume_session.md` | continue in a new session |
 | 16 | `16_answer_collaborator_questions.md` | answer questions coming back from collaborators |
+| 17 | `17_experiment_raw_sweeps.md` | experimental data as raw field sweeps: spectra, peaks, field windows, harmonics |
+| 18 | `18_qualitative_overlay.md` | qualitative comparison: overlay at the nominal angles and its discussion |
+| 19 | `19_spin_factors.md` | g*, R_s and spin zeros of the orbits |
+| 20 | `20_eph_masses.md` | calculated electron-phonon mass enhancement of the orbits |
 
 **Control phrases** you can add to any prompt:
 - "Ask before any run longer than <N> minutes." / "You may use up to <N> cores."
@@ -28,4 +32,5 @@ Copy a prompt, replace the `<...>` placeholders, and paste it to the agent (e.g.
 - "Smoke-test first (one angle, low numint), then show me the estimate."
 - "Quote every number with the file it comes from."
 - "Give the chance baseline for every match rate."
+- "Compare qualitatively: no match rates in the deliverable."
 - "Written for <audience>." (sets the tone of reports and READMEs)

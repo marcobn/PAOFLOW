@@ -29,6 +29,9 @@ from __future__ import annotations
 import os
 import re
 import warnings
+from collections.abc import Callable
+from concurrent.futures import Executor
+from itertools import pairwise
 
 _RANK_ENV_VARS = (
     'OMPI_COMM_WORLD_RANK',
@@ -286,3 +289,31 @@ def resolve_n_jobs(
     if n_tasks is not None:
         n_workers = min(n_workers, max(1, n_tasks))
     return n_workers
+
+
+def split_over_threads(
+    pool: Executor, nparts: int, length: int, task: Callable[[slice], object]
+) -> None:
+    """Run ``task(s)`` on ``nparts`` contiguous slices ``s`` of ``range(length)`` and wait for all.
+
+    numpy releases the GIL in its element-wise loops, so a pool of threads runs the slices of a
+    large element-wise operation in parallel; scipy.fft and BLAS thread only their own calls, and
+    the passes over the data between them otherwise run on one core.
+
+    Parameters
+    ----------
+    pool : concurrent.futures.Executor
+        A thread pool (for instance ``ThreadPoolExecutor(core_budget())``).
+    nparts : int
+        Number of slices (usually the number of threads).
+    length : int
+        Length of the axis that is split.
+    task : callable
+        Called once per slice; it must touch only its own part of the output.  An exception raised
+        in a task is raised here.
+    """
+    nparts = max(1, int(nparts))
+    edges = [int(length) * i // nparts for i in range(nparts + 1)]
+    jobs = [pool.submit(task, slice(a, b)) for a, b in pairwise(edges) if b > a]
+    for job in jobs:
+        job.result()

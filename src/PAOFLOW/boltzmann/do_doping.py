@@ -1,7 +1,15 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 import scipy.integrate
 import scipy.optimize
 from mpi4py import MPI
+from numpy.typing import ArrayLike
+
+if TYPE_CHECKING:
+    from ..DataController import DataController
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
@@ -215,7 +223,27 @@ def solve_for_mu(
         return mu
 
 
-def do_doping(data_controller, temps, ene, fname) -> np.ndarray:
+def spin_weight(attributes: dict) -> float:
+    """Electrons per state of the bands of a run, the weight of the DOS in the electron count.
+
+    Parameters
+    ----------
+    attributes : dict
+        ``data_attributes``: ``nspin`` and ``dftSO`` (set for fully relativistic and ad hoc
+        spin-orbit runs, spinful models and :meth:`PAOFLOW.PAOFLOW.PAOFLOW.spinor_basis`).
+
+    Returns
+    -------
+    float
+        2 for spin-degenerate bands (``nspin = 1`` without spin-orbit coupling), 1 for the summed
+        channels of a collinear run (``nspin = 2``) and for spinor bands.
+    """
+    return 2.0 if (int(attributes['nspin']) == 1 and not attributes.get('dftSO', False)) else 1.0
+
+
+def do_doping(
+    data_controller: DataController, temps: ArrayLike, ene: np.ndarray, fname: str
+) -> np.ndarray:
     """Compute the temperature-dependent chemical potential for a doped system.
 
     Parameters
@@ -223,9 +251,9 @@ def do_doping(data_controller, temps, ene, fname) -> np.ndarray:
     data_controller : DataController
         Object providing ``data_arrays`` and ``data_attributes``.
         Required arrays: ``dos`` (fixed-smearing DOS) or ``dosdk``
-        (adaptive-smearing DOS), selected by ``attr['smearing']``.
+        (adaptive-smearing DOS), summed over the spin channels, selected by ``attr['smearing']``.
         Required attributes: ``smearing``, ``doping_conc``, ``nelec``,
-        ``omega``.
+        ``omega``, ``nspin``, ``dftSO``.
     temps : array_like of float
         Temperatures in Kelvin at which :math:`\\mu(T)` is evaluated.
     ene : np.ndarray
@@ -248,7 +276,10 @@ def do_doping(data_controller, temps, ene, fname) -> np.ndarray:
     :math:`N = N_{\\rm elec} - n_d \\Omega`
     where :math:`\\Omega` is the unit-cell volume and :math:`n_d` is the
     carrier concentration in :math:`\\text{cm}^{-3}`.  For each temperature
-    :func:`solve_for_mu` is called on rank 0 and the result broadcast.
+    :func:`solve_for_mu` is called on rank 0 and the result broadcast. The DOS is weighted by
+    :func:`spin_weight`: 2 for spin-degenerate bands, 1 for the two channels of a collinear run
+    and for spinor bands. Until 11 Dec 2026 the weight was 2 always and the DOS that of the last
+    spin channel, which put :math:`\\mu` wrong in collinear and spin-orbit runs (GitHub issue #210).
     """
     arry, attr = data_controller.data_dicts()
     omega_conv = 1.481847093e-25
@@ -267,7 +298,10 @@ def do_doping(data_controller, temps, ene, fname) -> np.ndarray:
 
     for iT, temp in enumerate(temps):
         if rank == 0:
-            mu[iT] = solve_for_mu(data_controller, ene, dos, N, temp, refine=True, try_center=True)
+            mu[iT] = solve_for_mu(
+                data_controller, ene, dos, N, temp, refine=True, try_center=True,
+                dosweight=spin_weight(attr),
+            )  # fmt: skip
 
         mu[iT] = comm.bcast(mu[iT], root=0)
 

@@ -244,3 +244,27 @@ def test_zero_weight_states_are_dropped_from_a_coupling() -> None:
     assert np.isfinite(strength['lambda']) and np.all(np.isfinite(strength['lambda_nk']))
     # With every weight positive the dictionary is returned untouched.
     assert drop_zero_weight_states(clean) is clean
+
+
+def test_matsubara_kernel_is_c_contiguous() -> None:
+    # Built by fancy indexing, the frequency kernels have the rank axis fastest in memory and
+    # np.matmul then does not use BLAS (NbSn2, 1641 states, nw 770, rank 20: 21 s per kernel
+    # application against 0.08 s).
+    omega, a2F = _einstein(1.0)
+    coupling = _coupling_from_a2f(omega, a2F, np.array([[1.2, 0.2], [0.2, 0.4]]), [0.3, 0.7])
+    kernel = mea.matsubara_kernel(coupling, 1.0, 0.1)
+    assert kernel['rank'] > 1
+    assert kernel['plus'].flags['C_CONTIGUOUS'] and kernel['minus'].flags['C_CONTIGUOUS']
+
+
+def test_default_start_reaches_the_gap_with_a_cutoff_far_above_the_phonons() -> None:
+    # The case of test_migdal_eliashberg: without mu* referred to the phonon top the start is
+    # 0.085 meV and the anisotropic iterations, like the isotropic ones, end on Delta = 0.
+    omega, a2F = _einstein(0.7, w_e=0.01, width=2.0e-4)
+    coupling = _coupling_from_a2f(omega, a2F, np.full((2, 2), 0.5), [0.4, 0.4])
+    aniso = mea.solve_imag_aniso(coupling, 1.0, 0.25, 0.5)
+    iso = me.solve_imag_iso(omega, a2F, 1.0, 0.25, 0.5)
+    assert aniso['delta'][0, 0] > 4.0e-4
+    np.testing.assert_allclose(
+        aniso['delta'], np.tile(iso['delta'], (2, 1)), atol=1.0e-3 * np.abs(iso['delta']).max()
+    )

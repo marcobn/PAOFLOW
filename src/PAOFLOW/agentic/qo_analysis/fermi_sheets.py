@@ -150,6 +150,37 @@ def fermi_surface_pieces(bxsf_path: str | Path, cache_dir: str | Path) -> dict:
     )
 
 
+def periodic_upsample(
+    energies: NDArray[np.float64], factor: int, order: int = 3
+) -> NDArray[np.float64]:
+    """Periodic spline interpolation of a grid onto ``factor`` times as many points per axis.
+
+    The output point ``j`` of an axis with ``n`` input points lies at input coordinate
+    ``j / factor``, i.e. at the fractional coordinate ``j / (factor n)``: the input samples are
+    kept (every ``factor``-th output point) and the output is a periodic grid of the same cell.
+    (``scipy.ndimage.zoom`` with its default ``grid_mode=False`` samples
+    ``j (n - 1) / (factor n - 1)`` instead, which scales positions about the origin by
+    ``(factor n - 1) n / ((n - 1) factor n)`` and misaligns the periodic images at the zone
+    boundary.)
+
+    Parameters
+    ----------
+    energies : ndarray
+        Periodic grid without the duplicated end points.
+    factor : int
+        Upsampling factor (1 returns the grid).
+    order : int, optional
+        Spline order of :func:`scipy.ndimage.map_coordinates` (periodic, ``mode='grid-wrap'``).
+    """
+    energies = np.asarray(energies, dtype=float)
+    if factor == 1:
+        return energies
+    axes = [np.arange(n * factor) / factor for n in energies.shape]
+    return ndimage.map_coordinates(
+        energies, np.meshgrid(*axes, indexing='ij'), order=order, mode='grid-wrap'
+    )
+
+
 def _fermi_vertices(energies: NDArray[np.float64]) -> NDArray[np.float64]:
     from skimage.measure import marching_cubes
 
@@ -182,7 +213,8 @@ def sheet_contacts(
     cache_dir : str or Path
         Folder for decompressed BXSF files.
     upsampling : int, optional
-        Periodic cubic-spline upsampling factor of the BXSF grid before marching cubes.
+        Periodic cubic-spline upsampling factor of the BXSF grid before marching cubes
+        (:func:`periodic_upsample`).
     max_gap : float, optional
         Report contacts closer than this, in A^-1.
     cluster_distance : float, optional
@@ -199,12 +231,11 @@ def sheet_contacts(
     energies, vertices, reciprocal = {}, {}, None
     for band in bands:
         grid = read_bxsf_grid(files[band], cache_dir)
-        energies[band] = ndimage.zoom(
-            grid['energies'] - grid['fermi_energy'], upsampling, order=3, mode='grid-wrap'
-        )
+        energies[band] = periodic_upsample(grid['energies'] - grid['fermi_energy'], upsampling)
         reciprocal = grid['recip_ang']
         vertices[band] = _fermi_vertices(energies[band])
-    voxel = float(np.linalg.norm(reciprocal, axis=1).mean() / energies[bands[0]].shape[0])
+    shape = np.array(energies[bands[0]].shape)
+    voxel = float((np.linalg.norm(reciprocal, axis=1) / shape).mean())
     rows = []
     for band_a, band_b in combinations(bands, 2):
         distance, _ = _periodic_tree(vertices[band_b], reciprocal).query(
@@ -231,7 +262,7 @@ def sheet_contacts(
         for region in np.unique(roots):
             members = np.flatnonzero(roots == region)
             closest = members[np.argmin(gaps[members])]
-            coords = (points[members] * energies[band_a].shape[0]).T
+            coords = (points[members] * shape).T
             splitting = np.abs(
                 ndimage.map_coordinates(energies[band_b], coords, order=1, mode='grid-wrap')
                 - ndimage.map_coordinates(energies[band_a], coords, order=1, mode='grid-wrap')

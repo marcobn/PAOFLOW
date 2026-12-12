@@ -1,11 +1,20 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from mpi4py import MPI
+
+if TYPE_CHECKING:
+    from ..DataController import DataController
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 
 
-def do_dos(data_controller, emin, emax, ne, delta):
+def do_dos(
+    data_controller: DataController, emin: float, emax: float, ne: int, delta: float
+) -> None:
     """Compute the total electronic density of states with fixed Gaussian smearing.
 
     Parameters
@@ -29,10 +38,12 @@ def do_dos(data_controller, emin, emax, ne, delta):
     None
         Adds or updates the following entries in ``data_controller.data_arrays``:
 
-        - ``dos`` : np.ndarray, shape ``(ne,)`` — the DOS on the energy grid
-          (broadcast to all ranks).
+        - ``dos`` : np.ndarray, shape ``(ne,)`` — the DOS summed over the spin channels
+          (one state per band and cell in each channel; broadcast to all ranks), the input
+          of :func:`PAOFLOW.boltzmann.do_doping.do_doping`. Until 11 Dec 2026 it held the
+          last channel only (GitHub issue #210).
 
-        Writes ``dos_{ispin}.dat`` via
+        Writes ``dos_{ispin}.dat``, the DOS of each channel, via
         :meth:`DataController.write_file_row_col`.
 
     Notes
@@ -59,6 +70,7 @@ def do_dos(data_controller, emin, emax, ne, delta):
     if rank == 0 and attr['verbose']:
         print('Writing DoS Files')
 
+    total = np.zeros((ne,), dtype=float)
     for ispin in range(attr['nspin']):
         dosaux = np.zeros((ne), order='C')
 
@@ -74,11 +86,12 @@ def do_dos(data_controller, emin, emax, ne, delta):
 
         if rank == 0:
             dos *= float(bnd) / (float(netot) * np.sqrt(np.pi) * delta)
-            arry['dos'] = dos
+            total += dos
         fdos = 'dos_%s.dat' % str(ispin)
         data_controller.write_file_row_col(fdos, ene, dos)
-        data_controller.broadcast_single_array('dos', dtype=float)
-        # return dos if rank==0 else None
+    if rank == 0:
+        arry['dos'] = total
+    data_controller.broadcast_single_array('dos', dtype=float)
 
 
 #: Adaptive widths below this (eV) are numerically zero: the velocity vanishes by symmetry on the grid
@@ -113,7 +126,7 @@ def resolvable_widths(widths: np.ndarray, spacing: float) -> np.ndarray:
     return np.where(widths < ZERO_WIDTH, max(float(spacing), ZERO_WIDTH), widths)
 
 
-def do_dos_adaptive(data_controller, emin, emax, ne):
+def do_dos_adaptive(data_controller: DataController, emin: float, emax: float, ne: int) -> None:
     """Compute the total density of states with adaptive smearing.
 
     Parameters
@@ -136,10 +149,10 @@ def do_dos_adaptive(data_controller, emin, emax, ne):
     None
         Adds or updates the following entries in ``data_controller.data_arrays``:
 
-        - ``dosdk`` : np.ndarray, shape ``(ne,)`` — the adaptive DOS
-          (broadcast to all ranks).
+        - ``dosdk`` : np.ndarray, shape ``(ne,)`` — the adaptive DOS summed over the spin
+          channels (broadcast to all ranks), as ``dos`` of :func:`do_dos`.
 
-        Writes ``dosdk_{ispin}.dat`` via
+        Writes ``dosdk_{ispin}.dat``, the DOS of each channel, via
         :meth:`DataController.write_file_row_col`.
 
     Notes
@@ -167,6 +180,7 @@ def do_dos_adaptive(data_controller, emin, emax, ne):
         print('Writing Adaptive DoS Files')
 
     spacing = ene[1] - ene[0] if ne > 1 else 0.0
+    total = np.zeros((ne,), dtype=float)
     for ispin in range(attr['nspin']):
         E_k = arry['E_k'][:, :bnd, ispin].reshape(arry['E_k'].shape[0] * bnd)
         delta = resolvable_widths(np.ravel(arry['deltakp'][:, :bnd, ispin], order='C'), spacing)
@@ -195,7 +209,9 @@ def do_dos_adaptive(data_controller, emin, emax, ne):
 
         if rank == 0:
             dos *= float(bnd) / netot
-            arry['dosdk'] = dos
+            total += dos
         fdosdk = 'dosdk_%s.dat' % str(ispin)
         data_controller.write_file_row_col(fdosdk, ene, dos)
-        data_controller.broadcast_single_array('dosdk', dtype=float)
+    if rank == 0:
+        arry['dosdk'] = total
+    data_controller.broadcast_single_array('dosdk', dtype=float)

@@ -25,6 +25,7 @@ qo = QuantumOscillationAnalysis(
 # Stage 0/2/4: inputs, bands crossing E_F, degenerate groups, Fermi-surface pieces, copy histogram
 inventory = qo.fermi_surface_inventory()
 print(inventory['groups'], inventory['missing_bands'], inventory['empty_bands'])
+print(qo.band_groups())  # band -> degenerate-group label used by every method
 
 # Stage 1: measured directions (check both conventions)
 print(
@@ -36,6 +37,8 @@ print(
 )
 
 # Stage 3: experiment (canonical tables; or digitise an FFT-vs-angle image)
+# Raw field sweeps (preferred): convert them in a project script first (no reader in the library; playbook Stage 3,
+# prompt 17) into data/exp_sweep_peaks.csv, with the processing choices in its header and the harmonics flagged.
 qo.read_experiment(
     sweep_peaks='data/exp_sweep_peaks.csv',
     lk_table='data/exp_LK_table.csv',
@@ -55,8 +58,16 @@ for min_copies in (50, 100):
         ]
     )
 
-# Stages 5 and 7: single directions, anisotropy, mass enhancement
+# Stages 5 and 7: single directions, anisotropy, measured 1 + lambda
 qo.direction_analysis()
+
+# Stage 7: calculated electron-phonon masses (needs orbit outlines and fs_coupling.npz of a dense-q Eliashberg run)
+# from PAOFLOW.agentic.qo_analysis.mass_enhancement import enhanced_masses, write_mass_table
+# masses = enhanced_masses('<skeaf_dir>', '<fs_coupling.npz>', alat_bohr=..., sym_rots=..., weight='cyclotron')
+# write_mass_table(masses, 'qo_analysis/masses/masses.md')
+
+# Stage 7: spin factors (tables of paoflow.orbit_spin_splitting, one per Kramers pair)
+# qo.spin_splitting('<folder with orbit_spin_splitting_<band>.dat>', axis_label='<rotation angle>')
 
 # Stage 8: validation
 # qo.compare_runs(frequency_windows=[(1000.0, 3000.0)])
@@ -67,6 +78,7 @@ qo.direction_analysis()
 # qo.breakdown_gaps(bands=[<one band per degenerate group>])
 # qo.open_orbit_contacts(open_band=..., other_bands=[...], angles=[...])
 # network = qo.breakdown_network(bands=[...], open_band=..., angles=[<one angle first>])['network']
+# qo.network_comparison(network)  # robust network orbits vs peaks no direct orbit explains, with chance baselines
 # qo.weak_peak_analysis(network=None)
 
 # Stage 10: collaborator package

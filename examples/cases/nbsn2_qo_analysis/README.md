@@ -37,7 +37,7 @@ The pyskeaf outputs come with the case: no QE or PAOFLOW run is needed.
 | `data/exp_LK_table.csv` | LK values **transcribed** from slide text, plus a VSM [110] set |
 | `data/branch_assignments_soc.csv` | final branch labels |
 | `data/NbSn2.cell.in` | cell (QE ibrav 10 primitive vectors in units of a) |
-| `expected_results.json` | reference numbers, checked by `tests/integration/agentic/qo_analysis` |
+| `expected_results.json` | the numbers `main.py` gives (arm64 macOS); not a test |
 
 ## What to look at
 
@@ -45,7 +45,8 @@ The pyskeaf outputs come with the case: no QE or PAOFLOW run is needed.
   directions in both conventions ([110] is azimuthal 29.95° in the reciprocal one), 352 digitised
   peaks, the match rate of the sweep against chance, the SOC − SR frequency shifts per band, the
   smallest k-space gaps between sheets and the weak-peak combinations; they match
-  `expected_results.json`.
+  `expected_results.json`. The digitisation is platform-dependent at the level of a few peaks
+  (348 instead of 352 on x86-64 Linux, and a weak-combination rate of 0.492 instead of 0.484).
 - `qo_analysis_soc/sweep/`: calculated extremal orbits over the torque FFT peaks, with the branch
   labels (`fig_sweep_overlay.png`, `fig_on_exp_map.png`, `summary.txt`);
   `qo_analysis_soc/collaborator_package/`: the data of the study with its README and the

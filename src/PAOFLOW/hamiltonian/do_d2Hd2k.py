@@ -53,7 +53,7 @@ IJ_PAIRS = np.array([[0, 0], [1, 1], [2, 2], [0, 1], [0, 2], [1, 2]], dtype=int)
 def do_d2Hd2k_ij(
     Hksp: np.ndarray,
     Dnm: np.ndarray,
-    Rfft: np.ndarray,
+    a_vectors: np.ndarray,
     alat: float,
     npool: int,
     ipol: int,
@@ -71,9 +71,10 @@ def do_d2Hd2k_ij(
         Cartesian factors, one per distributed real-space element ``n``,
         entering the three additional terms of the second derivative
         (see Notes).
-    Rfft : np.ndarray, shape ``(nk1, nk2, nk3, 3)``
-        Real-space grid vectors used as multiplication factors in FFT-based
-        gradient computation.
+    a_vectors : np.ndarray, shape ``(3, 3)``
+        Lattice vectors as rows (units of ``alat``). The grid vectors of ``Hksp``, ``Rfft`` of
+        :func:`~PAOFLOW.utils.get_R_grid_fft.get_R_grid_fft`, are built from them with their
+        Nyquist images averaged (see Notes).
     alat : float
         Lattice constant in Bohr radii, used to scale the real-space Hamiltonian
         prior to the FFT.
@@ -100,7 +101,13 @@ def do_d2Hd2k_ij(
             + D_j \\cdot \\mathcal{F}\\left[ R_i \\cdot H(\\mathbf{R}) \\cdot i \\right]
 
     where :math:`R_i` is the *i*-th Cartesian component of the real-space
-    lattice vector grid ``Rfft`` and :math:`D_i` is ``Dnm[:, i]``.  The four
+    lattice vector grid ``Rfft`` and :math:`D_i` is ``Dnm[:, i]``. The zero padding of
+    ``interpolated_hamiltonian`` places the Nyquist index of an even axis at :math:`\\pm N/2`
+    with half weight each, so :math:`R_j` and :math:`R_i R_j` are their image averages
+    (:func:`~PAOFLOW.utils.get_R_grid_fft.nyquist_averaged_vectors`,
+    :func:`~PAOFLOW.utils.get_R_grid_fft.nyquist_averaged_product`). The single image
+    :math:`-N/2` gave a spurious mixed curvature on unpadded even axes until 11 Dec 2026 (GitHub
+    issue #209).  The four
     terms are the expansion of
     :math:`\\mathcal{F}[(a_{\\text{lat}} R_i + D_i)(a_{\\text{lat}} R_j + D_j)
     \\cdot H(\\mathbf{R}) \\cdot i / a_{\\text{lat}}]`, i.e.
@@ -113,9 +120,12 @@ def do_d2Hd2k_ij(
     # ----------------------
     # Compute the gradient of the k-space Hamiltonian
     # ----------------------
-    Rfft = np.transpose(Rfft, (3, 0, 1, 2))
+    from ..utils.get_R_grid_fft import nyquist_averaged_product, nyquist_averaged_vectors
 
     num_n, nk1, nk2, nk3, nspin = Hksp.shape
+    R_mean, nyquist_parts = nyquist_averaged_vectors((nk1, nk2, nk3), a_vectors)
+    RIJ = nyquist_averaged_product(R_mean, nyquist_parts, ipol, jpol)
+    R_mean_by_axis = np.transpose(R_mean, (3, 0, 1, 2))  # first-order factors of the product rule
 
     comm.Barrier()
     ########################################
@@ -123,16 +133,14 @@ def do_d2Hd2k_ij(
     ########################################
     d2Hksp = np.zeros((num_n, nk1, nk2, nk3, nspin), dtype=complex, order='C')
 
-    RIJ = Rfft[ipol] * Rfft[jpol]
-
     for ispin in range(d2Hksp.shape[4]):
         for n in range(d2Hksp.shape[0]):
             # because of the way this is coded...Hksp is actually HR*1.0j*alat
             d2Hksp[n, :, :, :, ispin] = (
                 FFT.fftn(RIJ * Hksp[n, :, :, :, ispin] * 1.0j * alat)
                 + Dnm[n, ipol] * Dnm[n, jpol] * FFT.fftn(Hksp[n, :, :, :, ispin] * 1.0j / alat)
-                + Dnm[n, ipol] * FFT.fftn(Rfft[jpol] * Hksp[n, :, :, :, ispin] * 1.0j)
-                + Dnm[n, jpol] * FFT.fftn(Rfft[ipol] * Hksp[n, :, :, :, ispin] * 1.0j)
+                + Dnm[n, ipol] * FFT.fftn(R_mean_by_axis[jpol] * Hksp[n, :, :, :, ispin] * 1.0j)
+                + Dnm[n, jpol] * FFT.fftn(R_mean_by_axis[ipol] * Hksp[n, :, :, :, ispin] * 1.0j)
             )
 
     # gather the arrays into flattened dHk

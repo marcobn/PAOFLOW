@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from PAOFLOW.agentic.qo_analysis.fermi_sheets import (
@@ -6,6 +7,7 @@ from PAOFLOW.agentic.qo_analysis.fermi_sheets import (
     degenerate_groups,
     fermi_surface_pieces,
     group_labels,
+    periodic_upsample,
     sheet_contacts,
 )
 
@@ -39,3 +41,30 @@ def test_sheet_contact_recovers_known_gap(two_spheres, tmp_path):
     assert contacts.B0_T.iloc[0] == pytest.approx(
         breakdown_field(contacts.k_gap_invA.iloc[0]), rel=1e-2
     )
+
+
+def test_periodic_upsample_keeps_the_samples_and_the_cell():
+    n = 16
+    f = np.arange(n) / n
+    f1, f2, f3 = np.meshgrid(f, f, f, indexing='ij')
+    grid = np.cos(2 * np.pi * f1) + 0.5 * np.sin(2 * np.pi * f2) * np.cos(2 * np.pi * f3)
+    up = periodic_upsample(grid, 3)
+    assert up.shape == (48, 48, 48)
+    # the input samples are kept: same cell, no rescaling about the origin
+    assert np.abs(up[::3, ::3, ::3] - grid).max() < 1e-12
+    g = np.arange(3 * n) / (3 * n)
+    g1, g2, g3 = np.meshgrid(g, g, g, indexing='ij')
+    exact = np.cos(2 * np.pi * g1) + 0.5 * np.sin(2 * np.pi * g2) * np.cos(2 * np.pi * g3)
+    assert np.abs(up - exact).max() < 2e-3
+    assert np.array_equal(periodic_upsample(grid, 1), grid)
+
+
+def test_sheet_contact_across_the_zone_boundary(two_spheres_across_boundary, tmp_path):
+    """Pockets facing each other across x = 0: the gap needs the periodic images in register."""
+    folder, gap = two_spheres_across_boundary
+    contacts = sheet_contacts(folder, [1, 2], tmp_path / 'cache', upsampling=3, max_gap=0.05)
+    assert len(contacts) == 1
+    voxel = contacts.voxel_invA.iloc[0]
+    assert contacts.k_gap_invA.iloc[0] == pytest.approx(gap, abs=voxel / 2)
+    x = float(contacts.frac_k.iloc[0].split()[0])
+    assert min(x, 1.0 - x) < 0.05  # the closest point is at the zone boundary

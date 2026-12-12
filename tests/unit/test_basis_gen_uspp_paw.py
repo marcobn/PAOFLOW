@@ -64,7 +64,8 @@ def test_pt_uspp_parser_populates_augmentation_and_nlcc(pt_uspp):
     assert pt_uspp.qqq is not None
     assert pt_uspp.qqq.shape == (pt_uspp.nproj, pt_uspp.nproj)
     assert np.max(np.abs(pt_uspp.qqq - pt_uspp.qqq.T)) < 1e-12
-    # PP_NLCC table is present in this UPF even though core_correction is false.
+    # the header writes core_correction="T" (read as False before 11 Dec 2026, GitHub issue #232)
+    assert pt_uspp.nlcc is True
     assert pt_uspp.rho_atc is not None
     assert pt_uspp.rho_atc.shape == pt_uspp.r.shape
 

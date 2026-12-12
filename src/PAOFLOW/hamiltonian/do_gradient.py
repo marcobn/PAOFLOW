@@ -43,8 +43,13 @@ def do_gradient(data_controller):
                + i \\cdot H(\\mathbf{k}) \\cdot D^{nm}_l
 
        where :math:`R_l` is the :math:`l`-th component of the real-space grid
-       ``Rfft`` and :math:`D^{nm}_l` is a diagonal tight-binding correction
-       term from ``Dnm``.
+       ``Rfft`` averaged over the two images :math:`\\pm N/2` of the Nyquist plane of an even
+       axis, as the zero padding of ``interpolated_hamiltonian`` places them
+       (:func:`~PAOFLOW.utils.get_R_grid_fft.nyquist_averaged_vectors`), and :math:`D^{nm}_l` is
+       a diagonal tight-binding correction term from ``Dnm``. With the single image
+       :math:`-N/2` of ``Rfft``, a grid with hoppings on a Nyquist plane (derivatives on the DFT
+       grid, or an unpadded even axis) gave :math:`dH/dk` an anti-Hermitian error until
+       11 Dec 2026 (GitHub issue #209); padded grids are unchanged.
 
     The FFT grid in real space is constructed by :func:`get_R_grid_fft`.
     The distributed array ``Dnm`` is scattered across pools by
@@ -54,7 +59,7 @@ def do_gradient(data_controller):
     from scipy import fftpack as FFT
 
     from ..utils.communication import scatter_full
-    from ..utils.get_R_grid_fft import get_R_grid_fft
+    from ..utils.get_R_grid_fft import get_R_grid_fft, nyquist_averaged_vectors
 
     arry, attr = data_controller.data_dicts()
 
@@ -66,6 +71,8 @@ def do_gradient(data_controller):
 
     # fft grid in R shifted to have (0,0,0) in the center
     get_R_grid_fft(data_controller, nk1, nk2, nk3)
+    # the Nyquist planes of even axes at their image average (zero padding convention)
+    R_mean, _ = nyquist_averaged_vectors((nk1, nk2, nk3), arry['a_vectors'])
 
     #  dHaux = np.empty((nk1*nk2*nk3,3), dtype=complex, order='C')
     #  Haux = np.empty((nk1,nk2,nk3), dtype=complex, order='C')
@@ -95,7 +102,7 @@ def do_gradient(data_controller):
             # Compute R*H(R) + diagonal TB correction
             for l in range(3):
                 arry['dHksp'][n, :, :, :, l, ispin] = (
-                    FFT.fftn(arry['Rfft'][:, :, :, l] * arry['Hksp'][n, :, :, :, ispin])
+                    FFT.fftn(R_mean[:, :, :, l] * arry['Hksp'][n, :, :, :, ispin])
                     + 1j * Haux[:, :, :] * Dnm[n, l]
                 )
 

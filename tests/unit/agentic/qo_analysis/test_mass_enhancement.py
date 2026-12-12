@@ -232,3 +232,137 @@ def test_lookup_takes_the_closest_state_among_the_neighbouring_grid_points():
     )
     # band=None takes the state closest to the Fermi level among bands and neighbours
     assert np.all(np.isfinite(fsl.lookup(odd_points, band=None)))
+
+
+# --- cyclotron weight dl/|v_perp| -------------------------------------------------------------
+
+C_FREE = 7.619964231 / 2.0  # hbar^2 / 2 m_e in eV A^2
+RECIP = np.array([[3.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.5, 0.4, 3.2]])  # A^-1, oblique on purpose
+MU = np.array([0.5, 2.0, 1.0])  # band masses along the principal axes
+
+
+def _rotation(axis, degrees):
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    x = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    t = np.radians(degrees)
+    return np.eye(3) + np.sin(t) * x + (1 - np.cos(t)) * x @ x
+
+
+ROT = _rotation([1.0, 1.0, 0.0], 35.0)  # columns: principal axes of the band
+
+
+def _quadratic_band(n, endpoints=False):
+    """eps = C sum_i (q.R_i)^2 / mu_i, q = k - centre, on the periodic grid of RECIP (eV)."""
+    m = n + 1 if endpoints else n
+    f = np.stack(np.meshgrid(*[np.arange(m) / n] * 3, indexing='ij'), -1).reshape(-1, 3)
+    centre = 0.5 * RECIP.sum(axis=0)
+    qr = (f @ RECIP - centre) @ ROT
+    return (C_FREE * (qr**2 / MU).sum(axis=1)).reshape(m, m, m), centre
+
+
+def _ellipse(centre, energy, npts):
+    """Orbit at ``energy`` in the plane normal to the third principal axis, uniform in time."""
+    t = np.linspace(0.0, 2.0 * np.pi, npts, endpoint=False)
+    a0, a1 = np.sqrt(MU[:2] * energy / C_FREE)
+    return (
+        centre + np.outer(a0 * np.cos(t), ROT[:, 0]) + np.outer(a1 * np.sin(t), ROT[:, 1]),
+        a0,
+        a1,
+    )
+
+
+class _LambdaOfK:
+    """Stand-in for FermiSurfaceLambda: lambda as a function of Cartesian k (alat = 1/BOHR)."""
+
+    at = np.eye(3)
+
+    def __init__(self, func):
+        self.func = func
+
+    def lookup(self, k_cryst, band=None, neighbours=1):
+        return self.func(2.0 * np.pi * np.asarray(k_cryst))  # crystal = k / 2 pi for a = 1 A
+
+
+@pytest.mark.unit
+def test_band_velocity_reproduces_a_quadratic_band_on_an_oblique_grid():
+    from PAOFLOW.agentic.qo_analysis.mass_enhancement import BandVelocity
+
+    energies, centre = _quadratic_band(48)
+    velocity = BandVelocity(energies, RECIP)
+    q = np.random.default_rng(0).uniform(-0.4, 0.4, (60, 3))
+    qr = q @ ROT
+    assert velocity.energy(centre + q) == pytest.approx(C_FREE * (qr**2 / MU).sum(1), abs=1e-8)
+    exact = 2.0 * C_FREE * (qr / MU) @ ROT.T
+    assert np.abs(velocity.gradient(centre + q) - exact).max() < 1e-6 * np.abs(exact).max()
+    # any cell: a reciprocal-lattice translation changes nothing
+    shifted = centre + q + RECIP[0] - 2.0 * RECIP[2]
+    assert velocity.gradient(shifted) == pytest.approx(velocity.gradient(centre + q), abs=1e-9)
+
+
+@pytest.mark.unit
+def test_cyclotron_weight_is_the_time_average_on_an_elliptic_orbit():
+    """lambda = cos^2 t on an ellipse run uniformly in t: time average 1/2, m_b = sqrt(mu0 mu1)."""
+    from PAOFLOW.agentic.qo_analysis.mass_enhancement import BandVelocity, orbit_normal
+
+    e_fermi = 0.3
+    energies, centre = _quadratic_band(48)
+    velocity = BandVelocity(energies - e_fermi, RECIP)
+    orbit, a0, a1 = _ellipse(centre, e_fermi, 720)
+    assert abs(orbit_normal(orbit) @ ROT[:, 2]) == pytest.approx(1.0, abs=1e-12)
+    fsl = _LambdaOfK(lambda k: (((k - centre) @ ROT[:, 0]) / a0) ** 2)
+    alat = 1.0 / BOHR
+    stats = orbit_lambda(orbit, fsl, alat, band=0, velocity=velocity)
+    assert stats['weight'] == 'cyclotron'
+    assert stats['lambda_orbit'] == pytest.approx(0.5, abs=1e-4)
+    assert stats['mstar_velocity'] == pytest.approx(np.sqrt(MU[0] * MU[1]), rel=1e-4)
+    assert stats['energy_rms_ev'] < 1e-7
+    assert stats['vperp_ratio'] == pytest.approx(np.sqrt(MU[1] / MU[0]), rel=1e-3)
+    # the arclength average weights the flat ends of the ellipse (t = 0, pi) more
+    t = np.linspace(0.0, 2.0 * np.pi, 200001)[:-1]
+    ds = np.sqrt((a0 * np.sin(t)) ** 2 + (a1 * np.cos(t)) ** 2)
+    expected = (np.cos(t) ** 2 * ds).sum() / ds.sum()
+    assert expected > 0.55
+    assert stats['lambda_orbit_arclength'] == pytest.approx(expected, abs=1e-4)
+    assert orbit_lambda(orbit, fsl, alat, band=0)['lambda_orbit'] == pytest.approx(
+        expected, abs=1e-4
+    )
+
+
+@pytest.mark.unit
+def test_enhanced_masses_with_the_cyclotron_weight_read_the_sheet_bxsf(tmp_path):
+    from PAOFLOW.agentic.qo_analysis.mass_enhancement import RY_TO_EV
+    from PAOFLOW.pyskeaf.io_bxsf import BXSFData, write_bxsf
+
+    e_fermi, n = 0.3, 32
+    energies, centre = _quadratic_band(n, endpoints=True)
+    write_bxsf(
+        tmp_path / 'Fermi_surf_band_3.bxsf',
+        BXSFData(
+            filename='test',
+            fermi_energy=e_fermi / RY_TO_EV,
+            nx=n + 1,
+            ny=n + 1,
+            nz=n + 1,
+            recip_au=RECIP * BOHR / (2.0 * np.pi),
+            recip_ang=RECIP,
+            energies=energies / RY_TO_EV,
+        ),
+    )
+    orbit, _, _ = _ellipse(centre, e_fermi, 360)
+    _write_skeaf_files(
+        tmp_path, 3, [{'theta': 0.0, 'phi': 0.0, 'F': 1.5, 'm': 1.0, 'copies': 50, 'points': orbit}]
+    )
+    nk, alat = 10, 2.0 * np.pi / BOHR
+    g = np.arange(nk) / nk
+    kx, ky, kz = np.meshgrid(g, g, g, indexing='ij')
+    states = [([x, y, z], 2, 0.6, 0.0) for x, y, z in zip(kx.ravel(), ky.ravel(), kz.ravel())]
+    coupling = _coupling(nk, np.eye(3), states)
+    table = enhanced_masses(tmp_path, coupling, alat, sym_rots=np.eye(3)[None], weight='cyclotron')
+    row = table.iloc[0]
+    assert row.weight == 'cyclotron' and row.lambda_orbit == pytest.approx(0.6)
+    assert row.mstar_velocity == pytest.approx(row.mstar_band, rel=1e-3)
+    assert row.energy_rms_ev < 1e-4
+    plain = enhanced_masses(tmp_path, coupling, alat, sym_rots=np.eye(3)[None])
+    assert list(plain.weight) == ['arclength'] and 'mstar_velocity' not in plain.columns
+    with pytest.raises(ValueError):
+        enhanced_masses(tmp_path, coupling, alat, sym_rots=np.eye(3)[None], weight='time')

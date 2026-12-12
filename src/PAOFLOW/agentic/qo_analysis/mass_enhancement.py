@@ -14,16 +14,22 @@ that enters the Lifshitz-Kosevich temperature damping is the quasiparticle mass
 with :math:`\\lambda_{n\\mathbf{k}}` the state-resolved coupling of the Fermi-surface
 states (``fs_coupling.npz`` of the dense-q Eliashberg run) and the integral taken along the
 extremal orbit found by pyskeaf.  The exact cyclotron weight is
-:math:`w = 1/|\\mathbf{v}_\\perp|` (the time spent on each segment); this module uses the
-arclength weight :math:`w = 1`, which is exact for orbits of uniform velocity and otherwise
-differs by the velocity anisotropy along the orbit (reported as the spread of
-:math:`\\lambda_{n\\mathbf{k}}` on the orbit).
+:math:`w = 1/|\\mathbf{v}_\\perp|` (the time spent on each segment), with
+:math:`\\mathbf{v}_\\perp` the band velocity projected on the plane of the orbit, so that
+:math:`1 + \\lambda_{\\mathrm{orbit}} = \\oint (1 + \\lambda_{n\\mathbf{k}})\\, dk/|\\mathbf{v}_\\perp|
+\\big/ \\oint dk/|\\mathbf{v}_\\perp|` is the ratio of the dressed to the bare cyclotron mass.
+:class:`BandVelocity` interpolates the velocity from the BXSF grid of the sheet
+(``weight='cyclotron'`` in :func:`enhanced_masses`); the same integral gives the band mass
+:math:`m_b = (\\hbar^2/2\\pi)\\oint dk/|\\nabla_{\\mathbf{k}\\perp}\\varepsilon|`, a check on
+pyskeaf's :math:`m_b = (\\hbar^2/2\\pi)\\,\\partial A/\\partial\\varepsilon`.  Without the
+velocity (the default, ``weight='arclength'``) the weight is :math:`w = 1`, exact for orbits
+of uniform velocity and otherwise off by the velocity anisotropy along the orbit.
 
 Typical use, after ``main.py`` (Fermi-surface coupling) and ``PAOFLOW.pyskeaf``::
 
     from PAOFLOW.agentic.qo_analysis.mass_enhancement import enhanced_masses, write_mass_table
     table = enhanced_masses('output/dhva', 'output/c12_k60_q60/fs_coupling.npz', alat_bohr=9.5326,
-                            sym_rots=nscf['s_cryst'])
+                            sym_rots=nscf['s_cryst'], weight='cyclotron')
     write_mass_table(table, 'output/dhva/masses.md')
 """
 
@@ -40,6 +46,8 @@ from numpy.typing import NDArray
 from .skeaf_output import find_frequency_files, read_frequency_table
 
 BOHR_TO_ANG = 0.529177209
+RY_TO_EV = 13.605693122994
+HBAR2_OVER_ME = 7.619964231  # hbar^2 / m_e in eV Angstrom^2
 
 
 def read_orbit_outlines(path: str | Path) -> list[dict[str, Any]]:
@@ -239,6 +247,78 @@ class FermiSurfaceLambda:
         return out
 
 
+class BandVelocity:
+    """Band energy and its k-gradient from a periodic grid, by cubic B-spline interpolation.
+
+    Parameters
+    ----------
+    energies : ndarray ``(n1, n2, n3)``
+        Band energies on the periodic grid :math:`\\mathbf{k} = \\sum_i (j_i/n_i)\\,\\mathbf{b}_i`,
+        without the duplicated end points of a BXSF general grid.
+    recip_ang : ndarray ``(3, 3)``
+        Reciprocal vectors :math:`\\mathbf{b}_i` (rows) in Å⁻¹, 2π included (``recip_ang`` of
+        :func:`PAOFLOW.pyskeaf.io_bxsf.read_bxsf`), the frame of the pyskeaf outlines.
+    energy_scale : float
+        Factor applied to ``energies`` (``RY_TO_EV`` for a BXSF in Rydberg), so that
+        :meth:`energy` is in eV and :meth:`gradient` in eV Å.
+
+    Notes
+    -----
+    The spline is periodic (``mode='grid-wrap'``) and twice differentiable; the gradient is
+    the central difference of the spline with a step of ``1e-4`` grid spacings, exact to
+    about 1e-8 of the gradient.  pyskeaf interpolates the same grid with piecewise Lagrange
+    cubics, so the two interpolants differ at the level of the grid's discretisation error,
+    which the comparison of :func:`orbit_lambda`'s ``mstar_velocity`` with pyskeaf's band
+    mass measures.
+    """
+
+    def __init__(self, energies, recip_ang, energy_scale: float = 1.0) -> None:
+        from scipy import ndimage
+
+        e = np.asarray(energies, dtype=float) * float(energy_scale)
+        self.shape = np.array(e.shape, dtype=float)
+        self.recip_ang = np.asarray(recip_ang, dtype=float)
+        # k (Å⁻¹) -> grid index
+        self._to_grid = np.linalg.inv(self.recip_ang) * self.shape[None, :]
+        self._coef = ndimage.spline_filter(e, order=3, mode='grid-wrap')
+
+    @classmethod
+    def from_bxsf(cls, path: str | Path) -> BandVelocity:
+        """Velocity of one sheet from its BXSF file (energies relative to the Fermi level, eV)."""
+        from PAOFLOW.pyskeaf.io_bxsf import read_bxsf
+
+        data = read_bxsf(path)
+        energies = data.energies[:-1, :-1, :-1] - data.fermi_energy  # general grid -> periodic
+        return cls(energies, data.recip_ang, RY_TO_EV)
+
+    def _spline(self, grid_coords: NDArray[np.float64]) -> NDArray[np.float64]:
+        from scipy import ndimage
+
+        return ndimage.map_coordinates(
+            self._coef, grid_coords, order=3, mode='grid-wrap', prefilter=False
+        )
+
+    def energy(self, k_invang: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Band energy at Cartesian points ``(n, 3)`` in Å⁻¹ (any cell)."""
+        return self._spline((np.asarray(k_invang, dtype=float) @ self._to_grid).T)
+
+    def gradient(self, k_invang: NDArray[np.float64], step: float = 1.0e-4) -> NDArray[np.float64]:
+        """:math:`\\nabla_{\\mathbf{k}}\\varepsilon` ``(n, 3)`` at Cartesian points in Å⁻¹."""
+        grid = (np.asarray(k_invang, dtype=float) @ self._to_grid).T  # (3, n)
+        d_grid = np.empty_like(grid)
+        for i in range(3):
+            shift = np.zeros((3, 1))
+            shift[i] = step
+            d_grid[i] = (self._spline(grid + shift) - self._spline(grid - shift)) / (2.0 * step)
+        return (self._to_grid @ d_grid).T
+
+
+def orbit_normal(points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Unit normal of a planar orbit outline ``(npts, 3)``: the field direction, up to sign."""
+    pts = np.asarray(points, dtype=float)
+    return np.linalg.svd(pts - pts.mean(axis=0), full_matrices=False)[2][-1]
+
+
 def cartesian_to_crystal(
     points_invang: NDArray[np.float64], at: NDArray[np.float64], alat_bohr: float
 ):
@@ -257,8 +337,9 @@ def orbit_lambda(
     alat_bohr: float,
     band: int | None = None,
     neighbours: int = 1,
+    velocity: BandVelocity | None = None,
 ) -> dict[str, float]:
-    """Arclength-averaged :math:`\\lambda_{n\\mathbf{k}}` along one orbit.
+    """Average of :math:`\\lambda_{n\\mathbf{k}}` along one orbit, arclength or cyclotron weight.
 
     Parameters
     ----------
@@ -273,21 +354,50 @@ def orbit_lambda(
         nearest to the Fermi level at each grid point.
     neighbours : int
         Grid search radius of :meth:`FermiSurfaceLambda.lookup`.
+    velocity : BandVelocity or None
+        The interpolated band of the orbit's sheet, in the frame of the outline.  With it
+        each vertex is weighted by :math:`dl/|\\nabla_{\\mathbf{k}\\perp}\\varepsilon|`, the
+        time spent there on the cyclotron orbit (:math:`\\nabla_{\\perp}` projected on the
+        plane of the outline, :func:`orbit_normal`); without it by the arclength
+        :math:`dl`.
 
     Returns
     -------
     dict
-        ``lambda_orbit`` (arclength average over the matched points), ``lambda_min``,
-        ``lambda_max``, ``matched_fraction`` (arclength fraction with a Fermi-window
-        state on the grid), ``n_points``.
+        ``lambda_orbit`` (weighted average over the matched points), ``lambda_min``,
+        ``lambda_max``, ``matched_fraction`` (fraction of the weight with a Fermi-window
+        state on the grid), ``n_points``, ``weight`` (``'arclength'`` or
+        ``'cyclotron'``).  With ``velocity`` also ``lambda_orbit_arclength``,
+        ``mstar_velocity`` (band mass in m_e from the same integral,
+        :math:`(\\hbar^2/2\\pi m_e)\\oint dl/|\\nabla_{\\perp}\\varepsilon|`),
+        ``energy_rms_ev`` (rms of the interpolated band energy on the outline: zero when
+        the outline lies on the Fermi surface of ``velocity``) and ``vperp_ratio``
+        (largest over smallest :math:`|\\nabla_{\\perp}\\varepsilon|` on the orbit).
     """
     pts = np.asarray(points_invang, dtype=float)
     closed = np.vstack([pts, pts[:1]])
     seg = np.linalg.norm(np.diff(closed, axis=0), axis=1)
-    weight = 0.5 * (seg + np.roll(seg, 1))  # arclength attributed to each vertex
+    arclength = 0.5 * (seg + np.roll(seg, 1))  # arclength attributed to each vertex
+    weight = arclength
+    extra: dict[str, Any] = {'weight': 'arclength'}
+    if velocity is not None:
+        normal = orbit_normal(pts)
+        grad = velocity.gradient(pts)
+        speed = np.linalg.norm(grad - np.outer(grad @ normal, normal), axis=1)
+        weight = arclength / np.maximum(speed, 1.0e-12)
+        extra = {
+            'weight': 'cyclotron',
+            'mstar_velocity': float(HBAR2_OVER_ME / (2.0 * np.pi) * weight.sum()),
+            'energy_rms_ev': float(np.sqrt(np.mean(velocity.energy(pts) ** 2))),
+            'vperp_ratio': float(speed.max() / max(speed.min(), 1.0e-12)),
+        }
     lam = fsl.lookup(cartesian_to_crystal(pts, fsl.at, alat_bohr), band, neighbours)
     ok = np.isfinite(lam)
     total = weight.sum()
+    if velocity is not None:
+        extra['lambda_orbit_arclength'] = (
+            float((arclength[ok] * lam[ok]).sum() / arclength[ok].sum()) if ok.any() else np.nan
+        )
     if not ok.any() or total <= 0.0:
         return {
             'lambda_orbit': np.nan,
@@ -295,6 +405,7 @@ def orbit_lambda(
             'lambda_max': np.nan,
             'matched_fraction': 0.0,
             'n_points': int(pts.shape[0]),
+            **extra,
         }
     return {
         'lambda_orbit': float((weight[ok] * lam[ok]).sum() / weight[ok].sum()),
@@ -302,6 +413,7 @@ def orbit_lambda(
         'lambda_max': float(lam[ok].max()),
         'matched_fraction': float(weight[ok].sum() / total),
         'n_points': int(pts.shape[0]),
+        **extra,
     }
 
 
@@ -359,6 +471,9 @@ def enhanced_masses(
     frequency_tolerance: float = 0.02,
     band_map: dict[int, int] | None = None,
     neighbours: int = 1,
+    weight: str = 'arclength',
+    velocities: dict[int, BandVelocity] | None = None,
+    bxsf_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """Band masses and electron-phonon-enhanced masses of every pyskeaf orbit.
 
@@ -387,6 +502,15 @@ def enhanced_masses(
         first sheet is the first band).
     neighbours : int
         Grid search radius of :meth:`FermiSurfaceLambda.lookup`.
+    weight : {'arclength', 'cyclotron'}
+        Weight of the orbit average (:func:`orbit_lambda`).  ``'cyclotron'`` needs the
+        band velocity of every sheet: from ``velocities`` or, for the sheets it does not
+        hold, from ``Fermi_surf_band_<band>.bxsf`` in ``bxsf_dir`` (default
+        ``skeaf_dir``).
+    velocities : dict or None
+        ``{band: BandVelocity}`` (BXSF numbering).
+    bxsf_dir : str, Path or None
+        Folder of the sheet BXSF files of the pyskeaf run.
 
     Returns
     -------
@@ -395,17 +519,31 @@ def enhanced_masses(
         the coupling), ``azimuthal_deg``, ``polar_deg``, ``freq_kT``, ``carrier``,
         ``mstar_band`` (|m*| of pyskeaf, in m_e), ``lambda_orbit``, ``lambda_min``,
         ``lambda_max``, ``matched_fraction``, ``mstar_enhanced`` = ``mstar_band``
-        (1 + ``lambda_orbit``), ``num_copies``.
+        (1 + ``lambda_orbit``), ``num_copies``, ``weight``; with the cyclotron weight
+        also ``lambda_orbit_arclength``, ``mstar_velocity`` (band mass from the
+        interpolated velocity, to compare with ``mstar_band``), ``energy_rms_ev`` and
+        ``vperp_ratio`` (:func:`orbit_lambda`).
     """
+    if weight not in ('arclength', 'cyclotron'):
+        raise ValueError(f"weight must be 'arclength' or 'cyclotron', not {weight!r}")
     fsl = FermiSurfaceLambda(fs_coupling, sym_rots)
     files = find_frequency_files(skeaf_dir, fermi_token)
     if bands:
         files = {b: p for b, p in files.items() if b in set(bands)}
     if band_map is None:
         band_map = sheet_band_indices(skeaf_dir) or {}
+    velocities = dict(velocities or {})
+    bxsf_dir = Path(skeaf_dir if bxsf_dir is None else bxsf_dir)
     rows = []
     for band, freq_file in sorted(files.items()):
         pao_band = int(band_map.get(int(band), int(band) - 1))
+        velocity = None
+        if weight == 'cyclotron':
+            if int(band) not in velocities:
+                velocities[int(band)] = BandVelocity.from_bxsf(
+                    bxsf_dir / f'Fermi_surf_band_{int(band)}.bxsf'
+                )
+            velocity = velocities[int(band)]
         table = read_frequency_table(freq_file)
         outline_file = _outline_path(Path(freq_file))
         if table.empty:
@@ -431,29 +569,41 @@ def enhanced_masses(
                 continue
             row = cand.iloc[j]
             stats = orbit_lambda(
-                orbit['points'], fsl, alat_bohr, band=pao_band, neighbours=neighbours
+                orbit['points'],
+                fsl,
+                alat_bohr,
+                band=pao_band,
+                neighbours=neighbours,
+                velocity=velocity,
             )
-            rows.append(
-                {
-                    'band': int(band),
-                    'pao_band': pao_band,
-                    'azimuthal_deg': float(row.azimuthal_deg),
-                    'polar_deg': float(row.polar_deg),
-                    'freq_kT': float(row.freq_kT),
-                    'carrier': row.carrier,
-                    'mstar_band': float(abs(row.mstar_me)),
-                    'lambda_orbit': stats['lambda_orbit'],
-                    'lambda_min': stats['lambda_min'],
-                    'lambda_max': stats['lambda_max'],
-                    'matched_fraction': stats['matched_fraction'],
-                    'mstar_enhanced': float(abs(row.mstar_me)) * (1.0 + stats['lambda_orbit']),
-                    'num_copies': int(row.num_orbit_copies),
-                }
-            )
+            entry = {
+                'band': int(band),
+                'pao_band': pao_band,
+                'azimuthal_deg': float(row.azimuthal_deg),
+                'polar_deg': float(row.polar_deg),
+                'freq_kT': float(row.freq_kT),
+                'carrier': row.carrier,
+                'mstar_band': float(abs(row.mstar_me)),
+                'lambda_orbit': stats['lambda_orbit'],
+                'lambda_min': stats['lambda_min'],
+                'lambda_max': stats['lambda_max'],
+                'matched_fraction': stats['matched_fraction'],
+                'mstar_enhanced': float(abs(row.mstar_me)) * (1.0 + stats['lambda_orbit']),
+                'num_copies': int(row.num_orbit_copies),
+                'weight': stats['weight'],
+            }
+            for key in _CYCLOTRON_COLUMNS if velocity is not None else ():
+                entry[key] = stats[key]
+            rows.append(entry)
     columns = ['band', 'pao_band', 'azimuthal_deg', 'polar_deg', 'freq_kT', 'carrier', 'mstar_band',
                'lambda_orbit', 'lambda_min', 'lambda_max', 'matched_fraction', 'mstar_enhanced',
-               'num_copies']  # fmt: skip
+               'num_copies', 'weight']  # fmt: skip
+    if weight == 'cyclotron':
+        columns += list(_CYCLOTRON_COLUMNS)
     return pd.DataFrame(rows, columns=columns)
+
+
+_CYCLOTRON_COLUMNS = ('lambda_orbit_arclength', 'mstar_velocity', 'energy_rms_ev', 'vperp_ratio')
 
 
 def write_mass_table(
@@ -465,11 +615,17 @@ def write_mass_table(
     path = Path(path)
     csv = path.with_suffix('.csv')
     table.to_csv(csv, index=False)
+    cyclotron = 'weight' in table.columns and (table['weight'] == 'cyclotron').any()
+    average = (
+        'average of λ_nk over the orbit with the cyclotron weight dl/|v⊥|'
+        if cyclotron
+        else 'arclength average of λ_nk over the orbit'
+    )
     lines = [
         f'# {title}',
         '',
         (
-            'm*_band from pyskeaf (|m*|, m_e); λ_orbit = arclength average of λ_nk over the orbit; '
+            f'm*_band from pyskeaf (|m*|, m_e); λ_orbit = {average}; '
             'm*_LK = m*_band (1 + λ_orbit). matched = fraction of the orbit with a Fermi-window state '
             'on the coupling grid.'
         ),

@@ -28,7 +28,7 @@ from pathlib import Path
 # Files kept by exact basename (case-sensitive on POSIX).
 KEEP_NAMES = {
     'case.json',  # cases/: workflow and answers of the case
-    'expected_results.json',  # nbsn2_qo_analysis: the numbers its test checks
+    'expected_results.json',  # nbsn2_qo_analysis: the numbers main.py gives
     '.gitkeep',  # *_elphon/cache: the vertex cache folder
     'Si_SK_params.json',  # si_supercell_unfold: model inputs
     'C_EDTB_DD_params.json',  # tbg_unfold: model input
