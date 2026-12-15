@@ -100,22 +100,46 @@ class _BerryHall(MeshProperty):
             occupations,
             smear_sigma_block,
         )
-        from ...response.kubo_operators import band_pair_k
+        from ...response.kubo_operators import band_pair_k, states_in_window, term_window_top
 
         attr = self.data_controller.data_attributes
         E = kp.E[None]
         widths = kp.delta_all[None]
         for component in self._om:
             observable, indices = self._observable(component)
-            jk, pk = band_pair_k(observable, indices, kp.dhk, kp.V, kp.degen, self.operator, self.P)
+            # window of the filtered states: the static term (Berry curvature) and the AC term
+            inside = states_in_window(kp.E, term_window_top(self.data_controller, observable))
+            inside_ac = states_in_window(
+                kp.E, term_window_top(self.data_controller, observable, dynamic=True)
+            )
+            jk, pk = band_pair_k(
+                observable,
+                indices,
+                kp.dhk,
+                kp.V,
+                kp.degen,
+                self.operator,
+                self.P,
+                inside_window=inside,
+            )
             Om_n = berry_curvature_k(kp.E, jk, pk, attr['deltaH'])
             self._om[component][(kp.ispin, kp.ik)] = berry_occupation_sum(
                 E, widths, Om_n[None], self.ene, attr['smearing']
             )[0]
             if self.do_ac:
-                if self.P is not None and self.operator is not None:
-                    # the AC route takes the unprojected current
-                    jk, pk = band_pair_k(observable, indices, kp.dhk, kp.V, kp.degen, self.operator)
+                if (self.P is not None and self.operator is not None) or (
+                    inside_ac is not None and inside is None
+                ):
+                    # the AC route takes the unprojected current, and the window of its term
+                    jk, pk = band_pair_k(
+                        observable,
+                        indices,
+                        kp.dhk,
+                        kp.V,
+                        kp.degen,
+                        self.operator,
+                        inside_window=inside_ac,
+                    )
                 fn = occupations(E, widths, attr)
                 # the dense floor of the pair widths (models without a finite shift)
                 pair_widths = np.maximum(kp.delta2[None], self.width_floor)

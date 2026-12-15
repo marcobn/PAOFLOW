@@ -8,7 +8,9 @@ functions follow.
 
 Band sums run over the bands below the well-projected top (``SparseEngine._projectable_top``), at
 most the projectable count, where the dense default takes ``bnd`` bands at every k-point; an
-explicit ``bands`` is used as given.
+explicit ``bands`` is used as given. With ``pao_hamiltonian(filtered_states='window')`` they run
+over the states below the window top of the term, or over every state for the static charge
+current, as the dense :func:`~PAOFLOW.response.kubo_operators.physical_bands`.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ class _Kubo(MeshProperty):
     """What the two Kubo properties share: operators, components and the band count."""
 
     needs = frozenset({'full_spectrum'})
+    #: optical (finite-frequency) response: selects the window of the filtered states of the term
+    dynamic = False
 
     def _setup(
         self,
@@ -71,16 +75,31 @@ class _Kubo(MeshProperty):
             self.base = self.engine.require_operator(base, self.method, adhoc_SO=adhoc)
         return True
 
+    def _window_top(self) -> float | None:
+        """Window top of the filtered states for the term, or ``None`` (every state)."""
+        from ...response.kubo_operators import term_window_top
+
+        return term_window_top(self.data_controller, self.observable, self.dynamic)
+
     def _nbands(self, kp: KPoint) -> int:
         """Bands of the sums at this k-point (see the module docstring)."""
+        from ...response.kubo_operators import window_top
+
         if self.bands is not None:
             return max(1, min(int(self.bands), kp.nstates))
+        if window_top(self.data_controller) is not None:
+            # pao_hamiltonian(filtered_states='window'): the states below the window top of the
+            # term, or every state for the geometric ones (the dense physical_bands)
+            top = self._window_top()
+            if top is None:
+                return kp.nstates
+            return max(1, min(int(np.count_nonzero(kp.E < top)), kp.nstates))
         nb = min(int(self.engine._bnd_projectable), kp.nstates)
         ptop = self.engine._projectable_top()
         return nb if ptop is None else min(nb, int(np.searchsorted(kp.E, ptop)))
 
     def _band_matrices(self, kp: KPoint, indices: tuple[int, ...], nb: int):
-        from ...response.kubo_operators import band_matrices_k
+        from ...response.kubo_operators import band_matrices_k, states_in_window
 
         response, field = band_matrices_k(
             self.observable,
@@ -92,6 +111,7 @@ class _Kubo(MeshProperty):
             self.base,
             self.projector,
             self.operator,
+            states_in_window(kp.E, self._window_top()),
         )
         return response[:nb, :nb], field[:nb, :nb]
 
@@ -194,6 +214,7 @@ class KuboOpticalResponse(_Kubo):
     """
 
     method = 'kubo_optical_response'
+    dynamic = True
     label = 'Kubo-Greenwood optical response'
 
     def __init__(

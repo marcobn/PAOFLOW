@@ -271,8 +271,21 @@ def linear_response_pairs(
     oper_matrix1, oper_matrix2 : np.ndarray, shape ``(nk_local, nawf, nawf, nspin)``, complex
         Response and field operators of
         :func:`~PAOFLOW.response.kubo_operators.band_pair_arrays`, ``dHksp`` convention.
-    """
-    from .kubo_operators import band_pair_arrays
 
+    Notes
+    -----
+    The responses are static (functions of the chemical potential): with
+    ``pao_hamiltonian(filtered_states='window')`` the spin current is :math:`J_W` and the spin
+    density sums stop at the window top, while the charge current keeps every state
+    (:func:`~PAOFLOW.response.kubo_operators.windowed_term`).
+    """
+    from .kubo_operators import band_pair_arrays, term_window_top
+
+    observable = RESPONSE_OBSERVABLES[response]
     indices = tuple(int(i) for i in tensor)
-    return band_pair_arrays(data_controller, RESPONSE_OBSERVABLES[response], indices)
+    return band_pair_arrays(
+        data_controller,
+        observable,
+        indices,
+        window_top=term_window_top(data_controller, observable),
+    )

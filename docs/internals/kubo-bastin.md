@@ -207,6 +207,15 @@ add spurious weight.
 - Fe anomalous Hall: −1171 S/cm below the shift, −1175.5 over every band (minus `anomalous_Hall`).
 - Models (`shift` infinite) sum over all bands, as before.
 
+With `pao_hamiltonian(filtered_states='window')` the limit follows the kind of term instead
+([Response engine](response-engine.md), step 2a). The charge current of `kubo_response` sums over every
+state: its intrinsic term is the Berry curvature, which does not depend on the shift. The spin and
+orbital currents become $J_W = \tfrac12(O P_W v + v P_W O)$, and they, the other observables and every
+term of `kubo_optical_response` stop at the window top $W = \kappa - 0.3$ eV. Restricting the sums alone
+does not remove the dependence of a current on the shift: in MoS2 the orbital Hall conductivity below
+the shift goes from 526 to 1358 (ħ/e) S/cm between κ and κ + 40 eV, while with $J_W$ it stays at 362.5.
+The default (`'keep'`) is the limit above.
+
 ## Comparison with `dielectric_tensor` and position dipoles
 
 The optical response of `charge_current` gives ε via $\varepsilon_{ab} = \delta_{ab} + i\sigma_{ab}/(\varepsilon_0\omega)$.

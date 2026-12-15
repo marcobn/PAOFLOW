@@ -16,7 +16,8 @@ dense modules and five sparse ones. This page records the plan that removes the 
 steps, and what each step changed.
 
 - **Step 1**, refactor with outputs unchanged: done (15 Dec 2026).
-- **Step 2**, physics changes: planned; each item waits for a decision listed below.
+- **Step 2**, physics changes: 2a (the window of the filtered states, an option) done (15 Dec 2026);
+  2b–2d planned, each waiting for a decision listed below.
 - **Step 3**, deprecations: planned.
 
 ## Decisions
@@ -29,6 +30,9 @@ steps, and what each step changed.
   `kubo_operators.py`; the kernels are those of `kubo_kernels.py` where the route has the same physics.
   Each route keeps its own settings, occupations, sign and writer.
 - **Physics changes come after the refactor**, one at a time, each with its validation (step 2).
+- **The window of the filtered states is an option, off by default** (15 Dec 2026, step 2a). One run-level
+  setting, `pao_hamiltonian(filtered_states='window', window_margin=0.3)`, read by the provider and by
+  every route that sums over bands, dense and sparse. The default `'keep'` leaves every output as it was.
 
 ## The two families
 
@@ -122,26 +126,81 @@ Unit tests: `tests/unit/response` and `tests/unit/sparse` (including `test_spars
 `test_kubo_legacy_parity.py`. Workspace: `validation/response_engine_step1_2026-12-15/` (`harness.py`,
 `compare.py`).
 
-## Step 2: physics changes (planned)
+## Step 2: physics changes
 
 Each item is a separate change with its own validation; each changes outputs and needs a decision first.
 
-**2a. Band policy in the provider.** One helper returns $P_W(\mathbf k)$, the projector on the
-eigenstates below $W = \kappa - 0.3$ eV, and `band_pair_k` applies it by the kind of term
-(`validation/projection_window_2026-12-15/REPORT.md`):
-- geometric terms (independent of κ) keep every state: the Berry curvature of the AHC and of the conserved
-  spin current, topology, band curvature;
-- the currents $\{O, v\}$ and the orbital moment are formed as $J_W = \tfrac12(O P_W v + v P_W O)$ (these
-  grow with κ when formed in the whole space): `spin_Hall`, `orbital_Hall`, `kubo_response`,
-  `kubo_optical_response`, `orbital_moment`, `orbital_magnetization`;
-- the resonant and virtual pairs (these decay as 1/κ) stop at $W$: AC Hall, `dielectric_tensor`,
-  `nonlinear_optics`;
-- the intrinsic charge term of `kubo_response`, limited to `bnd` today, returns to every state;
-- a warning when the shift is larger than the automatic value: a large shift degrades the gradient and
-  removes none of the three effects.
+**2a. The window of the filtered states (done, 15 Dec 2026; an option).** The PAO Hamiltonian is
+$H = AEA^\dagger + \kappa Q$: its filtered eigenstates $q$ sit at the shift $\kappa$, and
+$(\partial H)_{nq} = (\kappa - E_n)\langle n|\partial q\rangle$. Each term of a band sum carries a power of
+$\kappa$ and falls in one of three kinds (`validation/projection_window_2026-12-15/REPORT.md`). With
+`pao_hamiltonian(filtered_states='window')` the terms that depend on the energy of the filtered states stop
+at the window top $W = \kappa -$ `window_margin` (0.3 eV by default); the geometric terms keep every state.
 
-Decision: new default or option. At the automatic κ the change moves the OHC of MoS2 by −26 %, its valley
-orbital moment by −10 % and the SHC of Pt by +3.5 %.
+| Kind | Terms | With the window | Routes |
+|---|---|---|---|
+| geometric | Berry curvature of the static charge current; band curvature; generalized derivative $r_{;a}$ of the non-linear optics | every state (unchanged) | `anomalous_Hall` (DC), `linear_response('ahc', 'cond')`, the charge current of `kubo_response` (every state instead of `bnd`), the Berry term of `orbital_magnetization`, `topology`, `effective_mass` |
+| growing | currents $\{O, v\}$ of an on-site operator; orbital moment | $J_W = \tfrac12(O P_W v + v P_W O)$, sums below $W$; moment: intermediate states below $W$ | `spin_Hall`, `orbital_Hall` (DC and AC), `linear_response('shc')`, the spin and orbital currents of `kubo_response` and `kubo_optical_response`, `orbital_moment`, the moment term of `orbital_magnetization` |
+| decaying, resonant | densities, torques, custom operators; every optical pair | pairs below $W$ | `linear_response('ree')`, the other observables of `kubo_response`, every observable of `kubo_optical_response`, the AC Hall (MCD, SCD, OCD), the resonant and virtual pairs of `nonlinear_optics` |
+
+Not affected: `dielectric_tensor` (its sums already stop at `bnd`), `jdos`, `conductivity`, `rashba_edelstein`,
+the Boltzmann and DOS routes (diagonal elements only), the coupled response of `nonlinear_optics`
+(`coupling`; it has its own active space). Models have `shift = inf`: the option does nothing.
+
+What changed:
+- `kubo_operators.py`: `FILTERED_STATES`, `WINDOW_MARGIN`, `window_top` (the energy zero of `E_k` or of
+  `HRs`), `windowed_term` (the kind of term: `False` only for the static charge current),
+  `term_window_top`, `states_in_window`, `window_current` ($J_W$ as $(OV_W)(\partial H V_W)^\dagger$ plus its
+  adjoint, sparse operands allowed), `restrict_pairs`. `response_operator(window_states=)`,
+  `band_pair_k(inside_window=)`, `band_pair`/`band_pair_arrays`/`band_matrices(window_top=)`,
+  `band_matrices_k(inside_window=)`; `physical_bands(observable=, dynamic=)` returns, with the window, the
+  largest number of states below $W$ at a local k-point (every band for the static charge current).
+- Routes: `do_Hall` (DC: `term_window_top(observable)`; AC: `dynamic=True`), `linear_response_pairs`,
+  `kubo_bastin` and `kubo_optical`, `orbital_moment.moment_and_curvature(inside_window=)` and
+  `PAOFLOW.orbital_moment`, `nonlinear_optics.restrict_to_window` (after `band_geometry` in the
+  independent-particle engine, after `band_curvature` in the density-matrix engine; for a molecule with
+  `complement_shift`, $W$ is at most the moved complement minus the margin).
+- Sparse: `sparse/properties/hall.py`, `kubo.py` (`dynamic` class attribute, `_window_top`),
+  `linear_response.py`, `orbital_moment.py`, on the full-spectrum `KPoint`. `pao_hamiltonian` is a
+  `sparse_override` whose engine method forwards its arguments to the dense body, so the setting reaches
+  the sparse run unchanged.
+- `PAOFLOW.pao_hamiltonian(filtered_states='keep', window_margin=0.3)`: stores the attributes
+  `filtered_states` and `window_margin`; `'window'` with `shift_type=2` raises (the filtered states then sit
+  at zero energy). `pao_eigh` records `eigenvalue_offset` when it refers `E_k` to the valence-band top
+  (`HubbardU`), so that $W$ stays in the energy zero of `E_k`.
+- `do_projectability.warn_shift_above_automatic`: a warning when a shift given by hand lies above the
+  automatic value (a larger shift degrades the gradient and removes no dependence on it).
+- Test: `tests/unit/response/test_filtered_states_window.py`.
+
+Verification:
+- Default `'keep'`: every output byte-identical to HEAD (the step-1 harness, 221 files, and the orbital
+  moment, orbital magnetization and non-linear optics of the `extra` group, 18 files).
+- Synthetic k-point with $H = AEA^\dagger + \kappa Q$ (unit test): with the window the spin-current pairs, the
+  Berry curvature of $J_W$ and the orbital moment do not depend on $\kappa$ (2, 5, 20 eV); without it the
+  current grows; the Berry curvature of the charge current over every state never depends on $\kappa$.
+- Si fixture on its DFT grid: `orbital_Hall` with the window equals the independent $J_W$ sum of
+  `kappa_classes.py` to the printed digits, at the automatic $\kappa$ and at $\kappa + 5$ eV; it equals the
+  intrinsic term of `kubo_response` (same regulariser); dense and sparse agree (OHC within 1e-5, orbital
+  moment of the isolated states within 3e-5, relative).
+- MoS2 (NC, standard basis, DFT grid) and Pt (`pt_fr`, DFT grid and default interpolation), the κ scan of
+  `projection_window_2026-12-15` through the public methods with the window: `spin_Hall`, `orbital_Hall`,
+  the intrinsic term of `kubo_response` and `orbital_moment` equal the independent $J_W$ sums of
+  `kappa_classes.py` to the printed digits at every κ.
+
+  | | κ (auto) | +5 | +20 | +40 |
+  |---|---|---|---|---|
+  | MoS2 OHC, window (keep) | 362.5 (489.0) | 362.5 (647.2) | 362.5 (1021.4) | 362.5 (1465.6) |
+  | MoS2 SHC in the gap, window (keep) | −0.30 (0.05) | −0.30 (0.04) | −0.30 (0.03) | −0.30 (0.02) |
+  | MoS2 $m_z$ top valence band at K ($\mu_B$), window (keep) | 2.495 (2.782) | 2.493 (3.048) | 2.486 (3.846) | 2.477 (4.910) |
+  | Pt SHC, interpolated grid, window (keep) | 1907.9 (1843.3) | 1724.0 (1662.9) | 3532.8 (3533.0) | |
+
+  In MoS2 every windowed quantity is independent of κ, and the Berry curvature (every state) is unchanged.
+  In Pt the windowed SHC still moves with κ: the error of the Fourier representation of the projector enters
+  the gradient multiplied by the distance between the bands and κ, an effect no band restriction removes;
+  the automatic κ stays the best choice.
+
+Workspace: `validation/response_engine_step2a_2026-12-15/` (`harness.py <repo> <out> <group>[:window]`,
+`compare.py`, `library_window.py`, `run_window_scan.sh`, `tabulate_window.py`, `REPORT.md`).
 
 **2b. AC Hall lineshape.** The MCD/SCD/OCD outputs of `do_ac=True` move to the damped oscillator of
 `kubo_kernels.optical_kernel` (no sub-gap absorption ∝ η). Decision: constant η (as `kubo_optical`) or the
@@ -174,14 +233,16 @@ Step 1 (as done):
 4. Unit tests, then the byte-identity harness on models, Fe (dense and sparse), Pt LSDA and Si.
 5. `pre-commit run` on the changed files.
 
-Step 2a:
-1. `P_W` helper in `kubo_operators.py` (from `E_k`, `v_k` and the shift), with the option or default decided.
-2. Apply it in `band_pair_k` by the kind of term; the same helper in `orbital_moment` and
-   `orbital_magnetization`.
-3. Sparse side: the same helper on the full-spectrum `KPoint`.
-4. Tests on a synthetic model with a filtered state (the κ dependence vanishes for $J_W$); `CHANGED` entries
-   with the reason in `test_kubo_legacy_parity.py`.
-5. Validation: the κ scan of MoS2 and Pt (`validation/projection_window_2026-12-15/`).
+Step 2a (as done):
+1. Window helpers in `kubo_operators.py` (`window_top`, `windowed_term`, `window_current`,
+   `restrict_pairs`); the option in `pao_hamiltonian`, off by default.
+2. The provider applies them (`band_pair_k`, `band_matrices_k`); each route passes the window of its term;
+   `orbital_moment`, `nonlinear_optics`.
+3. Sparse side: the same helpers on the full-spectrum `KPoint`.
+4. Tests on a synthetic k-point with filtered states and on the Si fixture. No `CHANGED` entries: the
+   default leaves every output as it was.
+5. Validation: the default against HEAD (byte identity); the κ scan of MoS2 and Pt with the window
+   against the independent sums of `validation/projection_window_2026-12-15/`.
 6. Docs: this page, [Kubo–Bastin](kubo-bastin.md) ("Band sums stop at the projectability shift").
 
 Steps 2b–2d and 3: the same sequence (provider or kernel change, sparse side, tests with `CHANGED`
@@ -210,3 +271,10 @@ The harness reads copies of the example01, example03 and example04 saves of the 
   unit tests must not read `examples/`). On a copy of the example04 asset 13 of the 14 SOC tests pass;
   `test_linear_response_files[Cond_xy.dat]` fails at HEAD as well (relative difference 1.08e-5, tolerance
   1e-5). To fix: read the save from the test-asset cache, and set the tolerance from the measured difference.
+- `interpolated_hamiltonian(nfft1=...)` with a grid coarser than the DFT one truncates `HRs` in `zero_pad`
+  without an error when the shapes broadcast (Si fixture, DFT grid 12³: `nfft=8` gives the Γ eigenvalue
+  −9.16 eV instead of −11.34 eV) and raises a broadcast error otherwise (`nfft=6`). The sparse backend
+  evaluates the full bond list and is right on the coarser grid. To fix: raise a `ValueError` when an `nfft`
+  is smaller than the DFT grid.
+- Dense and sparse runs of the step-1 harness use different meshes (the dense one the DFT grid, the
+  sparse one its default mesh), so the harness compares each backend only with itself.

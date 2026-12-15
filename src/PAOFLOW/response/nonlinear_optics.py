@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -318,6 +318,47 @@ def band_geometry(
         position=r,
         position_delta=pd,
         position_derivative=rd,
+    )
+
+
+def restrict_to_window(geometry: BandGeometry, window_top: float | None) -> BandGeometry:
+    """The pairs of a :class:`BandGeometry` with both states below the window top, or all of them.
+
+    Parameters
+    ----------
+    geometry : BandGeometry
+        From :func:`band_geometry`, with every state in the sums of :math:`r_{;a}`.
+    window_top : float or None
+        Window top of the filtered states (eV, the energy zero of ``HRs``;
+        :func:`PAOFLOW.response.kubo_operators.window_top`). ``None`` returns ``geometry``.
+
+    Returns
+    -------
+    BandGeometry
+        ``pair_mask``, ``inv_omega``, ``position``, ``position_delta`` and ``position_derivative``
+        set to zero on the pairs with a state at or above ``window_top``; the other fields
+        unchanged.
+
+    Notes
+    -----
+    The generalized derivative :math:`r^b_{nm;a}` keeps its sum over every intermediate state
+    (the sum rule is a property of the occupied projector, independent of the shift). The
+    resonant pairs of the shift and injection currents and the resonant and virtual pairs of the
+    SHG stop at the window: a filtered state at the shift :math:`\\kappa` would otherwise act as a
+    final state at :math:`\\hbar\\omega = \\kappa - E_n` and as a virtual state with a weight that
+    depends on :math:`\\kappa` (``validation/projection_window_2026-12-15/REPORT.md``).
+    """
+    if window_top is None:
+        return geometry
+    inside = geometry.energies < window_top
+    keep = inside[:, :, None] & inside[:, None, :]
+    return replace(
+        geometry,
+        pair_mask=geometry.pair_mask & keep,
+        inv_omega=geometry.inv_omega * keep,
+        position=geometry.position * keep[:, None],
+        position_delta=geometry.position_delta * keep[:, None, None],
+        position_derivative=geometry.position_derivative * keep[:, None, None],
     )
 
 
@@ -801,6 +842,7 @@ def nonlinear_optical_spectra(
     progress: bool = False,
     shg_band_slab: int | None = None,
     shg_terms: bool = False,
+    window_top: float | None = None,
 ) -> dict:
     """Shift current, injection currents and SHG of ``HRs`` on a uniform k-grid.
 
@@ -885,6 +927,10 @@ def nonlinear_optical_spectra(
     shg_terms : bool, optional
         Also return the SHG split into the terms of :data:`SHG_TERMS` (interband and intraband,
         resonant at :math:`\\omega` or :math:`2\\omega`); costs a second binning of the weights.
+    window_top : float, optional
+        Window top of the filtered states (eV, the energy zero of ``HRs``): the resonant and
+        virtual pairs stop below it, the generalized derivative keeps every state
+        (:func:`restrict_to_window`). ``None`` keeps every pair.
 
     Returns
     -------
@@ -1059,6 +1105,7 @@ def nonlinear_optical_spectra(
             geometry = band_geometry(E, U, v_orb, w_orb, degeneracy_tol, d_orb, dg_orb)
         else:
             geometry = band_geometry(E, U, v_orb, w_orb, degeneracy_tol)
+        geometry = restrict_to_window(geometry, window_top)
         f = occupations(E, nocc, temperature, mu)
         omega_s = geometry.omega + scissor_pair[None]
         if do_delta:

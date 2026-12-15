@@ -144,18 +144,20 @@ class LinearResponse(MeshProperty):
             surf_k,
             surface_sum,
         )
-        from ...response.kubo_operators import band_pair_k
+        from ...response.kubo_operators import band_pair_k, states_in_window, term_window_top
         from ...response.linear_response_eqn1 import RESPONSE_OBSERVABLES
 
         attr = self.data_controller.data_attributes
         E, ispin, ene = kp.E, kp.ispin, self.ene
         E_block, widths = E[None], kp.delta_all[None]
+        observable = RESPONSE_OBSERVABLES[self.response]
+        inside = states_in_window(E, term_window_top(self.data_controller, observable))
         pairs = {}
         for kind, tensor in self.jobs:
             if tensor not in pairs:
                 # the pair of the dense linear_response_pairs, from the live k-point
                 pairs[tensor] = band_pair_k(
-                    RESPONSE_OBSERVABLES[self.response], tensor, kp.dhk, kp.V, kp.degen, self.Sj
+                    observable, tensor, kp.dhk, kp.V, kp.degen, self.Sj, inside_window=inside
                 )
             op1, op2 = pairs[tensor]
             if kind == 'eqn1':

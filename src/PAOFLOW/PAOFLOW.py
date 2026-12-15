@@ -1020,33 +1020,97 @@ class PAOFLOW:
     @sparse_override
     def pao_hamiltonian(
         self,
-        shift_type=1,
-        insulator=False,
-        write_binary=False,
-        expand_wedge=True,
-        symmetrize=False,
-        thresh=1.0e-6,
-        max_iter=16,
-    ):
-        """
-        Construct the Tight Binding Hamiltonian
-        Populates DataController with 'HRs', 'Hks' and 'kq_wght'
+        shift_type: int = 1,
+        insulator: bool = False,
+        write_binary: bool = False,
+        expand_wedge: bool = True,
+        symmetrize: bool = False,
+        thresh: float = 1.0e-6,
+        max_iter: int = 16,
+        filtered_states: str = 'keep',
+        window_margin: float = 0.3,
+    ) -> None:
+        """Construct the PAO tight-binding Hamiltonian.
 
-        Arguments:
-            shift_type (int): Shift type [ 0-(PRB 2016), 1-(PRB 2013), 2-No Shift ]
+        Parameters
+        ----------
+        shift_type : int
+            Shift type: 0 (PRB 2013), 1 (PRB 2016), 2 (no shift).
+        insulator : bool
+            Mark the system as an insulator.
+        write_binary : bool
+            Write the Hamiltonian in binary form.
+        expand_wedge : bool
+            Expand an irreducible-wedge k-grid to the full grid.
+        symmetrize : bool
+            Symmetrize the Hamiltonian (``pao_sym``).
+        thresh : float
+            Convergence threshold of the symmetrization.
+        max_iter : int
+            Iterations of the symmetrization.
+        filtered_states : {'keep', 'window'}
+            How the band sums of the responses treat the filtered states, the eigenstates that
+            the projectability filter puts at the shift :math:`\\kappa`. ``'keep'`` (default):
+            every PAO state enters every band sum, as before December 2026. ``'window'``: the
+            terms that depend on the energy of the filtered states stop at the window top
+            :math:`W = \\kappa -` ``window_margin``: the spin and orbital currents become
+            :math:`J_W = \\tfrac12(O P_W v + v P_W O)` (``spin_Hall``, ``orbital_Hall``,
+            ``kubo_response``, ``kubo_optical_response``, ``linear_response``), the orbital moment
+            sums its intermediate states below :math:`W` (``orbital_moment``,
+            ``orbital_magnetization``), and the optical pairs (the AC Hall conductivities,
+            ``kubo_optical_response``, ``nonlinear_optics``) stop there. The geometric terms
+            (the anomalous Hall conductivity, the intrinsic term of the static charge current,
+            the Berry curvature, the band curvature, the generalized derivative of the
+            non-linear optics) keep every state. Read by every later step, dense and sparse.
+        window_margin : float
+            Distance (eV) of the window top below the shift, with ``filtered_states='window'``.
 
-        Returns:
-            None
+        Returns
+        -------
+        None
+            Populates the DataController with ``HRs`` and ``Hks``; stores the attributes
+            ``filtered_states`` and ``window_margin``.
 
+        Raises
+        ------
+        ValueError
+            Unknown ``filtered_states``, a negative ``window_margin``, or ``'window'`` with
+            ``shift_type=2`` (the filtered states then sit at zero energy, inside the spectrum).
+
+        Notes
+        -----
+        The PAO Hamiltonian is :math:`H = AEA^\\dagger + \\kappa Q`. Its filtered states have a
+        geometry but no energy: the velocity between a projectable state and a filtered one is
+        :math:`v_{nq} = (\\kappa - E_n)\\langle n|\\partial q\\rangle`, so a term of a band sum grows,
+        decays or stays constant with :math:`\\kappa` according to the powers of :math:`\\kappa` it
+        carries. ``'window'`` removes the dependence on :math:`\\kappa` of the growing and decaying
+        terms. At the automatic shift it changes the orbital Hall conductivity of MoS2 by -26 %,
+        its valley orbital moment by -10 % and the spin Hall conductivity of Pt by +3.5 %
+        (``docs/internals/response-engine.md``).
         """
         from .hamiltonian.do_build_pao_hamiltonian import (
             do_build_pao_hamiltonian,
             do_Hks_to_HRs,
         )
+        from .response.kubo_operators import FILTERED_STATES
         from .utils.get_K_grid_fft import get_K_grid_fft
 
         # Data Attributes and Arrays
         arrays, attr = self.data_controller.data_dicts()
+
+        if filtered_states not in FILTERED_STATES:
+            raise ValueError(
+                f'filtered_states={filtered_states!r}: choose one of {", ".join(FILTERED_STATES)}'
+            )
+        if float(window_margin) < 0.0:
+            raise ValueError(f'window_margin must be >= 0 eV, got {window_margin}')
+        if filtered_states == 'window' and attr.get('shift_type', shift_type) == 2:
+            raise ValueError(
+                "filtered_states='window' needs a shift: with shift_type=2 the filtered states "
+                'sit at zero energy, inside the spectrum'
+            )
+        attr['filtered_states'] = filtered_states
+        attr['window_margin'] = float(window_margin)
 
         if insulator:
             attr['insulator'] = True
@@ -1326,7 +1390,7 @@ class PAOFLOW:
         return flux
 
     @sparse_override
-    def orbital_moment(self, degeneracy_tol=1.0e-6):
+    def orbital_moment(self, degeneracy_tol: float = 1.0e-6) -> None:
         """
         Orbital magnetic moment m_n(k) of every Bloch state on the interpolated grid (mu_B)
 
@@ -1335,7 +1399,9 @@ class PAOFLOW:
         counter-clockwise about z has m_z < 0, and its energy in a field is e_n - m_n . B to first
         order (the itinerant part of the band g-factor; the atomic part is magnetic_field's L).
         States closer than degeneracy_tol are left out of each other's sums: inside a degenerate
-        group the per-band values depend on the basis, their sum does not. Call it after pao_eigh
+        group the per-band values depend on the basis, their sum does not. With
+        pao_hamiltonian(filtered_states='window') the intermediate states of the moment stop at
+        the window top (the Berry curvature keeps every state). Call it after pao_eigh
         and gradient_and_momenta. Sparse run: supported while nawf <= dense_n_max (the sums run
         over every state); the arrays cover the bands of 'E_k'.
 
@@ -1346,18 +1412,23 @@ class PAOFLOW:
             None: arrays 'orbital_moment' and 'berry_curvature_vector', shape (nk, nbnd, 3, nspin)
             on the local k-points (mu_B, bohr^2)
         """
+        from .response.kubo_operators import states_in_window, window_top
         from .response.orbital_moment import moment_and_curvature
 
         arry, attr = self.data_controller.data_dicts()
         try:
             energies, momenta = arry['E_k'], arry['pksp']
             nk, nb, nspin = energies.shape
+            top = window_top(self.data_controller)
             moment = np.zeros((nk, nb, 3, nspin))
             curvature = np.zeros((nk, nb, 3, nspin))
             for ispin in range(nspin):
                 for ik in range(nk):
                     moment[ik, :, :, ispin], curvature[ik, :, :, ispin] = moment_and_curvature(
-                        energies[ik, :, ispin], momenta[ik, :, :nb, :nb, ispin], degeneracy_tol
+                        energies[ik, :, ispin],
+                        momenta[ik, :, :nb, :nb, ispin],
+                        degeneracy_tol,
+                        states_in_window(energies[ik, :, ispin], top),
                     )
             arry['orbital_moment'], arry['berry_curvature_vector'] = moment, curvature
         except Exception as e:
@@ -1583,7 +1654,9 @@ class PAOFLOW:
         and with inter_site the inter-site part; with an atom-centred part also
         <fname>_aca_shells.dat (per atom and shell). The parts are kept in
         arrays['orbital_magnetization_parts']. Sparse run: 'itinerant' only, while
-        nawf <= dense_n_max; the moments are computed in the same mesh pass.
+        nawf <= dense_n_max; the moments are computed in the same mesh pass. With
+        pao_hamiltonian(filtered_states='window') the moment term sums its intermediate states
+        below the window top (orbital_moment); the Berry term keeps every state.
 
         Arguments:
             emin, emax, ne: the chemical potentials (eV, relative to the Fermi level of 'E_k')
@@ -3261,8 +3334,13 @@ class PAOFLOW:
                 if self.rank == 0:
                     if attr['verbose']:
                         print('Shifting Eigenvalues to top of valence band.')
-                    arrays['E_k'] -= np.amax(arrays['E_k'][:, attr['bval'], :])
+                    valence_top = np.amax(arrays['E_k'][:, attr['bval'], :])
+                    arrays['E_k'] -= valence_top
+                    # the shift stays in the DFT energy zero: the window of the filtered
+                    # states (response.kubo_operators.window_top) subtracts the new zero
+                    attr['eigenvalue_offset'] = float(valence_top)
                 self.comm.Barrier()
+                self.data_controller.broadcast_attribute('eigenvalue_offset')
                 arrays['E_k'] = scatter_full(arrays['E_k'], attr['npool'])
         except Exception as e:
             self.report_exception('pao_eigh')
@@ -4156,6 +4234,8 @@ class PAOFLOW:
         Calculate the Spin Hall Conductivity
           Currently this module does not possess the "spin_orbit" capability of do_topology, because I(Frank) do not know what this modification entails.
           Thus, do_spin_orbit defaults to False here. If anybody needs the spin_orbit capability here, please contact me and we'll sort it out.
+          With pao_hamiltonian(filtered_states='window') the spin current is
+          J_W = (S P_W v + v P_W S) / 2 and the sums (DC and AC) stop at the window top.
 
         Arguments:
             twoD (bool): True to output in 2D units of Ohm^-1, neglecting the sample height in the z direction
@@ -4265,6 +4345,8 @@ class PAOFLOW:
         """
         Calculate the Orbital Hall Conductivity
 
+        With pao_hamiltonian(filtered_states='window') the orbital current is
+        J_W = (L P_W v + v P_W L) / 2 and the sums (DC and AC) stop at the window top.
 
         Arguments:
             twoD (bool): True to output in 2D units of Ohm^-1, neglecting the sample height in the z direction
@@ -4526,6 +4608,9 @@ class PAOFLOW:
     ) -> None:
         """
         Calculate the Anomalous Hall Conductivity
+
+        With pao_hamiltonian(filtered_states='window') the Berry curvature keeps every state (it
+        does not depend on the shift) and the pairs of the MCD (do_ac) stop at the window top.
 
         Arguments:
             twoD (bool): True for the sheet conductivity in units of e^2/hbar (area of the first
@@ -5389,6 +5474,13 @@ class PAOFLOW:
         Call it after :meth:`pao_hamiltonian` (and :meth:`add_external_fields`) and before
         :meth:`interpolated_hamiltonian` or :meth:`pao_eigh`, which release ``HRs``.
 
+        With ``pao_hamiltonian(filtered_states='window')`` the resonant and virtual pairs of the
+        independent-particle and density-matrix engines stop at the window top (for a molecule
+        with ``complement_shift``, at most the moved complement minus the margin), while
+        :math:`r^b_{nm;a}` keeps its sum over every state
+        (:func:`~PAOFLOW.response.nonlinear_optics.restrict_to_window`). The coupled response
+        (``coupling``) does not follow the window.
+
         Outputs (written by ``data_controller``, two columns: photon energy (eV), value):
 
         * ``shift_<abc>.dat``, ``shiftm_<abc>.dat`` -- :math:`\mu`\ A/V\ :sup:`2`
@@ -5617,6 +5709,11 @@ class PAOFLOW:
                     'of the periodic array of boxes, not of an isolated molecule'
                     % 'x'.join(str(int(n)) for n in HRs.shape[2:5])
                 )
+            # window of the filtered states (pao_hamiltonian(filtered_states='window')), in the
+            # energy zero of HRs
+            from .response.kubo_operators import window_top
+
+            nlo_window = window_top(self.data_controller, energy_zero='HRs')
             if molecule and complement_shift is not None and tuple(HRs.shape[2:5]) == (1, 1, 1):
                 from .response.molecular_nlo import reshift_complement
 
@@ -5627,6 +5724,10 @@ class PAOFLOW:
                 HRs[:, :, 0, 0, 0, :], moved = reshift_complement(
                     HRs[:, :, 0, 0, 0, :], int(attr['bnd']), nocc_shift, float(complement_shift)
                 )
+                if nlo_window is not None:
+                    # the complement now sits at the moved energy
+                    margin = float(attr.get('window_margin', 0.3))
+                    nlo_window = min(nlo_window, min(float(m[1]) for m in moved) - margin)
                 if self.rank == 0 and attr.get('verbose', False):
                     print(
                         'Nonlinear optics (molecule): %d complement states moved from %s to %s eV '
@@ -5769,7 +5870,7 @@ class PAOFLOW:
                     fermi_energy=mu, degeneracy_tol=degeneracy_tol, spin_factor=spin_factor,
                     ispin=ispin, kblock=kblock, hopping_cutoff=hopping_cutoff,
                     position_dipoles=dipoles, symmetry_ops_cryst=ops_cryst, comm=self.comm,
-                    progress=bool(attr.get('verbose', False)),
+                    progress=bool(attr.get('verbose', False)), window_top=nlo_window,
                 )  # fmt: skip
                 args = (HRs, at, alat, volume, positions, nelec_channel[ispin], nk, energy)
                 result = None
@@ -8923,7 +9024,10 @@ class PAOFLOW:
             Number of bands, from the lowest, in the band sums. Default: the bands below the
             projectability shift of a DFT run (``bnd``; the bands above it are the shifted complement of
             the projection, not physical states), every band of a model. ``dielectric_tensor`` uses the
-            same limit.
+            same limit. With ``pao_hamiltonian(filtered_states='window')`` the default follows the
+            kind of term instead: every state for the charge current (its intrinsic term is
+            geometric), the states below the window top for the other observables, whose spin and
+            orbital currents become :math:`J_W`.
 
         Returns
         -------
@@ -9064,7 +9168,9 @@ class PAOFLOW:
             Write ``kubo_optical_<observable>_<component>.dat`` (omega, Re and Im of every term).
         bands : int, optional
             Number of bands in the sums, as in :meth:`kubo_response` (default the bands below the
-            projectability shift of a DFT run, every band of a model).
+            projectability shift of a DFT run, every band of a model; with
+            ``pao_hamiltonian(filtered_states='window')``, the states below the window top for every
+            observable, the spin and orbital currents as :math:`J_W`).
 
         Returns
         -------

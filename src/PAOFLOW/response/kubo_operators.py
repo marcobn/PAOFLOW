@@ -178,21 +178,35 @@ def charge_sign(observable: str) -> float:
     return 1.0 if observable == 'charge_current' else -1.0
 
 
-def physical_bands(data_controller: 'DataController', bands: int | None = None) -> int:
+def physical_bands(
+    data_controller: 'DataController',
+    bands: int | None = None,
+    observable: str | None = None,
+    dynamic: bool = False,
+) -> int:
     """Number of bands, from the lowest, that enter the band sums of the Kubo engines.
 
     Parameters
     ----------
     data_controller : DataController
-        Reads ``E_k``, ``bnd`` and ``shift``.
+        Reads ``E_k``, ``bnd``, ``shift`` and the window of the filtered states
+        (:func:`window_top`).
     bands : int, optional
         Explicit number of bands; ``None`` selects the default.
+    observable : str, optional
+        Key of :data:`OBSERVABLES`; with ``dynamic``, selects the window of the term
+        (:func:`term_window_top`) when the run restricts the filtered states.
+    dynamic : bool
+        The term is an optical (finite-frequency) response.
 
     Returns
     -------
     int
-        ``bands`` if given; otherwise, for a DFT run (finite projectability ``shift``), ``bnd``, the bands
-        below the shift; for a model (``shift = inf``), every band.
+        ``bands`` if given. Otherwise, with ``pao_hamiltonian(filtered_states='window')`` and a finite
+        shift, the largest number of states below the window top at a local k-point (the states
+        above it are masked per k-point by :func:`band_matrices`), or every band for the geometric
+        terms (the static charge current). Otherwise, for a DFT run (finite projectability
+        ``shift``), ``bnd``, the bands below the shift; for a model (``shift = inf``), every band.
 
     Notes
     -----
@@ -200,14 +214,211 @@ def physical_bands(data_controller: 'DataController', bands: int | None = None) 
     above ``bnd`` are not physical states. Their interband matrix elements with the occupied bands are
     artefacts. With them, the static dielectric constant of Si changes by 20 % and the spin Hall
     conductivity of Pt by 2.5 % (November 2026). ``dielectric_tensor`` (``do_epsilon``) uses the same limit.
+    The window of the filtered states (``docs/internals/response-engine.md``, step 2a) replaces this
+    limit by the kind of term.
     """
     arry, attr = data_controller.data_dicts()
     total = arry['E_k'].shape[1]
     if bands is not None:
         return max(1, min(int(bands), total))
+    if observable is not None and window_top(data_controller) is not None:
+        top = term_window_top(data_controller, observable, dynamic)
+        if top is None:
+            return total
+        inside = np.count_nonzero(np.asarray(arry['E_k']) < top, axis=1)
+        return max(1, min(int(inside.max(initial=1)), total))
     if np.isfinite(attr.get('shift', np.inf)) and attr.get('bnd'):
         return max(1, min(int(attr['bnd']), total))
     return total
+
+
+#: Values of ``pao_hamiltonian(filtered_states=...)``: ``'keep'``, every PAO state in every band sum
+#: (the default); ``'window'``, the terms that depend on the energy of the filtered states stop at the
+#: window top :math:`W` (:func:`window_top`).
+FILTERED_STATES = ('keep', 'window')
+#: Default distance (eV) of the window top below the projectability shift.
+WINDOW_MARGIN = 0.3
+
+
+def window_top(data_controller: 'DataController', energy_zero: str = 'E_k') -> float | None:
+    """Top :math:`W` of the window of the filtered states, or ``None`` when every state is kept.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads the attributes ``filtered_states``, ``window_margin``, ``shift`` and
+        ``eigenvalue_offset`` (set by ``pao_eigh`` when it refers ``E_k`` to the valence-band top).
+    energy_zero : {'E_k', 'HRs'}
+        Energy zero of the result: that of the eigenvalues ``E_k`` of ``pao_eigh``, or that of the
+        Hamiltonian ``HRs`` (the DFT one, for the routes that diagonalise ``HRs`` themselves).
+
+    Returns
+    -------
+    float or None
+        :math:`W = \\kappa - ` ``window_margin`` in the chosen energy zero (eV) when the run set
+        ``pao_hamiltonian(filtered_states='window')`` and has a finite shift :math:`\\kappa`;
+        ``None`` otherwise (the default ``'keep'``, models with ``shift = inf``).
+
+    Notes
+    -----
+    The PAO Hamiltonian is :math:`H = AEA^\\dagger + \\kappa Q`. Its filtered eigenstates are degenerate
+    at :math:`\\kappa` on the DFT grid and spread around it at interpolated k; the projectable ones keep
+    their energies. The margin separates the two sets.
+    """
+    attr = data_controller.data_attributes
+    if attr.get('filtered_states', 'keep') != 'window':
+        return None
+    shift = attr.get('shift')
+    if not isinstance(shift, (int, float, np.floating)) or not np.isfinite(shift):
+        return None
+    top = float(shift) - float(attr.get('window_margin', WINDOW_MARGIN))
+    if energy_zero == 'E_k':
+        return top - float(attr.get('eigenvalue_offset', 0.0))
+    if energy_zero == 'HRs':
+        return top
+    raise ValueError(f"energy_zero={energy_zero!r}: use 'E_k' or 'HRs'")
+
+
+def windowed_term(observable: str, dynamic: bool = False) -> bool:
+    """Whether the band sums of a response stop at the window of the filtered states.
+
+    Parameters
+    ----------
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    dynamic : bool
+        The term is an optical (finite-frequency) response.
+
+    Returns
+    -------
+    bool
+        ``False`` for the static charge current, ``True`` otherwise.
+
+    Notes
+    -----
+    Each term of a band sum carries a power of the shift :math:`\\kappa`: one positive power for
+    every velocity element between a projectable state :math:`n` and a filtered state :math:`q`,
+    :math:`v_{nq} = (\\kappa - E_n)\\langle n|\\partial q\\rangle`, and one negative power for every energy
+    difference with a filtered state in a denominator
+    (``validation/projection_window_2026-12-15/REPORT.md``):
+
+    - geometric (the powers cancel): the Berry curvature of the static charge current (anomalous
+      Hall, the intrinsic term of ``kubo_response``). The filtered states are part of the
+      derivative of the occupied projector and stay;
+    - growing: the currents :math:`\\{O, v\\}` of an on-site operator (spin and orbital Hall), formed
+      as :math:`J_W` (:func:`window_current`) with the sums below :math:`W`;
+    - decaying and resonant: the densities, torques and custom operators (the energy denominators
+      win) and every optical response (the filtered states are final states of transitions at
+      :math:`\\hbar\\omega = \\kappa - E_n`): sums below :math:`W`.
+    """
+    return observable != 'charge_current' or bool(dynamic)
+
+
+def term_window_top(
+    data_controller: 'DataController', observable: str, dynamic: bool = False
+) -> float | None:
+    """:func:`window_top` for the terms that stop there (:func:`windowed_term`), else ``None``.
+
+    Parameters
+    ----------
+    data_controller : DataController
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    dynamic : bool
+        The term is an optical (finite-frequency) response.
+
+    Returns
+    -------
+    float or None
+        The window top (eV), or ``None`` when the sums run over every state.
+    """
+    top = window_top(data_controller)
+    if top is None or not windowed_term(observable, dynamic):
+        return None
+    return top
+
+
+def states_in_window(energies: NDArray[np.float64], top: float | None) -> NDArray[np.bool_] | None:
+    """Mask of the eigenstates below the window top, or ``None`` without a window.
+
+    Parameters
+    ----------
+    energies : ndarray, shape ``(m,)``
+        Eigenvalues of one k-point (eV).
+    top : float or None
+        From :func:`window_top` or :func:`term_window_top`.
+
+    Returns
+    -------
+    ndarray of bool, shape ``(m,)``, or None
+    """
+    if top is None:
+        return None
+    return np.asarray(energies) < top
+
+
+def window_current(
+    operator: Any,
+    gradient: Any,
+    window_states: NDArray[np.complex128],
+    legacy_matmul: bool = False,
+) -> NDArray[np.complex128]:
+    """Current of an on-site operator restricted to the window, :math:`J_W`.
+
+    Parameters
+    ----------
+    operator : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        Hermitian :math:`O` in the PAO basis (``Sj[s]``, ``Lj[l]``).
+    gradient : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        :math:`\\partial H/\\partial k_a` in the PAO basis (``dHksp`` of one k-point), Hermitian.
+    window_states : ndarray, shape ``(nawf, n_W)``, complex
+        The eigenvectors below the window top (columns).
+    legacy_matmul : bool
+        Products with ``@`` instead of ``np.dot`` (:func:`_product`).
+
+    Returns
+    -------
+    ndarray, shape ``(nawf, nawf)``, complex
+        :math:`J_W`, in the ``dHksp`` convention of :func:`current_operator`.
+
+    Notes
+    -----
+    .. math::
+
+        J_W = \\tfrac12\\big(O P_W \\partial_a H + \\partial_a H P_W O\\big),\\qquad
+        P_W = \\sum_{n < W} |n\\rangle\\langle n| .
+
+    In the whole PAO space :math:`(O\\,\\partial_a H)_{nm}` contains :math:`O_{nq}\\,(\\partial_a H)_{qm}
+    \\propto (E_m - \\kappa)`, which grows with the shift; between two states below :math:`W` the
+    matrix elements of :math:`J_W` do not depend on :math:`\\kappa`. With Hermitian :math:`O` and
+    :math:`\\partial_a H`, :math:`O P_W \\partial_a H = (O V_W)(\\partial_a H V_W)^\\dagger` and the second
+    term is its adjoint.
+    """
+    operator_states = _product(operator, window_states, legacy_matmul)
+    gradient_states = _product(gradient, window_states, legacy_matmul)
+    product = np.dot(np.asarray(operator_states), np.asarray(gradient_states).conj().T)
+    return 0.5 * (product + product.conj().T)
+
+
+def restrict_pairs(
+    response: NDArray[np.complex128], field: NDArray[np.complex128], inside: NDArray[np.bool_]
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """Band matrices with every element outside the window set to zero.
+
+    Parameters
+    ----------
+    response, field : ndarray, shape ``(m, m)``, complex
+        Band matrices of one k-point.
+    inside : ndarray of bool, shape ``(m,)``
+        From :func:`states_in_window`.
+
+    Returns
+    -------
+    response, field : ndarray, shape ``(m, m)``, complex
+        Only the pairs with both states below the window top are kept.
+    """
+    keep = inside[:, None] & inside[None, :]
+    return np.where(keep, response, 0.0), np.where(keep, field, 0.0)
 
 
 def unit_factor(data_controller: 'DataController', observable: str, two_dimensional: bool) -> float:
@@ -313,6 +524,7 @@ def response_operator(
     projector: Any | None = None,
     operator: NDArray[np.complex128] | None = None,
     legacy_matmul: bool = False,
+    window_states: NDArray[np.complex128] | None = None,
 ) -> tuple[Any, float]:
     """Response operator of an observable in the PAO basis, in the ``dHksp`` convention.
 
@@ -332,13 +544,16 @@ def response_operator(
         The matrix of ``observable='custom'``.
     legacy_matmul : bool
         Form the spin and orbital currents with ``@`` (:func:`_product`).
+    window_states : ndarray, shape ``(nawf, n_W)``, optional
+        Eigenvectors below the window top: the spin and orbital currents become
+        :func:`window_current`.
 
     Returns
     -------
     response : matrix, shape ``(nawf, nawf)``
-        ``dHksp[a]`` (charge current), :func:`current_operator` of ``base_operator[s]`` and
-        ``dHksp[a]`` (spin and orbital currents), ``base_operator[s]`` (densities and torques) or
-        ``operator``, projected when ``projector`` is given.
+        ``dHksp[a]`` (charge current), :func:`current_operator` (or :func:`window_current`) of
+        ``base_operator[s]`` and ``dHksp[a]`` (spin and orbital currents), ``base_operator[s]``
+        (densities and torques) or ``operator``, projected when ``projector`` is given.
     sign : float
         Sign that turns ``response`` into the operator of :data:`OBSERVABLES`: -1 for the
         currents (:math:`\\hbar v = -` ``dHksp``), +1 otherwise.
@@ -368,7 +583,11 @@ def response_operator(
         momentum = base_operator[indices[0]]
         if spec.current:
             direction = gradient[indices[1]]
-            response, sign = current_operator(momentum, direction, legacy_matmul), -1.0
+            if window_states is None:
+                response = current_operator(momentum, direction, legacy_matmul)
+            else:
+                response = window_current(momentum, direction, window_states, legacy_matmul)
+            sign = -1.0
         else:
             response, sign = momentum, 1.0
     if projector is not None:
@@ -386,6 +605,7 @@ def band_pair_k(
     projector: Any | None = None,
     operator: NDArray[np.complex128] | None = None,
     legacy_matmul: bool = False,
+    inside_window: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """Response and field operators in the band basis at one k-point, ``dHksp`` convention.
 
@@ -415,6 +635,10 @@ def band_pair_k(
     legacy_matmul : bool
         Form the spin and orbital currents with ``@``, the floating-point order of ``spin_Hall``
         and the Kubo engines before 15 Dec 2026 (:func:`_product`).
+    inside_window : ndarray of bool, shape ``(m,)``, optional
+        Eigenstates below the window top (:func:`states_in_window`): the spin and orbital
+        currents become :func:`window_current` and the pairs outside the window are set to zero
+        (:func:`restrict_pairs`). ``None`` keeps every state.
 
     Returns
     -------
@@ -431,12 +655,25 @@ def band_pair_k(
     Notes
     -----
     This is the one place where the band matrices of every route are formed; a change of the
-    states entering the band sums (``docs/internals/response-engine.md``) goes here.
+    states entering the band sums (``docs/internals/response-engine.md``) goes here. The window
+    of the filtered states (step 2a) enters through ``inside_window``; the caller selects it by
+    the kind of term (:func:`term_window_top`).
     """
+    window_states = None if inside_window is None else eigenvectors[:, inside_window]
     response, _ = response_operator(
-        observable, indices, gradient, base_operator, projector, operator, legacy_matmul
+        observable,
+        indices,
+        gradient,
+        base_operator,
+        projector,
+        operator,
+        legacy_matmul,
+        window_states,
     )
-    return perturb_split(response, gradient[indices[-1]], eigenvectors, degeneracies)
+    pairs = perturb_split(response, gradient[indices[-1]], eigenvectors, degeneracies)
+    if inside_window is None:
+        return pairs
+    return restrict_pairs(pairs[0], pairs[1], inside_window)
 
 
 def band_pair(
@@ -449,13 +686,14 @@ def band_pair(
     operator: NDArray[np.complex128] | None = None,
     base_operator: Sequence[Any] | None = None,
     legacy_matmul: bool = False,
+    window_top: float | None = None,
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """:func:`band_pair_k` from the arrays of the DataController, at one local k-point.
 
     Parameters
     ----------
     data_controller : DataController
-        Reads ``dHksp``, ``v_k``, ``degen`` and ``Sj`` / ``Lj``.
+        Reads ``dHksp``, ``v_k``, ``degen``, ``Sj`` / ``Lj`` and, with ``window_top``, ``E_k``.
     observable : str
         Key of :data:`OBSERVABLES`.
     indices : tuple of int
@@ -470,6 +708,8 @@ def band_pair(
         Replaces the ``Sj`` / ``Lj`` array of the DataController.
     legacy_matmul : bool
         As :func:`band_pair_k`.
+    window_top : float, optional
+        Window top of the term (:func:`term_window_top`, eV); ``None`` keeps every state.
 
     Returns
     -------
@@ -479,6 +719,9 @@ def band_pair(
     arry = data_controller.data_arrays
     if base_operator is None:
         base_operator = arry.get(OBSERVABLES[observable].base)
+    inside = None
+    if window_top is not None:
+        inside = states_in_window(arry['E_k'][ik, :, ispin], window_top)
     return band_pair_k(
         observable,
         indices,
@@ -489,6 +732,7 @@ def band_pair(
         projector,
         operator,
         legacy_matmul,
+        inside,
     )
 
 
@@ -499,6 +743,7 @@ def band_pair_arrays(
     projector: Any | None = None,
     spins: Sequence[int] | None = None,
     legacy_matmul: bool = False,
+    window_top: float | None = None,
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """:func:`band_pair` of every local k-point, stacked.
 
@@ -516,6 +761,8 @@ def band_pair_arrays(
         Spin channels to compute, in order; default every channel.
     legacy_matmul : bool
         As :func:`band_pair_k`.
+    window_top : float, optional
+        As :func:`band_pair`.
 
     Returns
     -------
@@ -537,6 +784,7 @@ def band_pair_arrays(
                 ispin,
                 projector,
                 legacy_matmul=legacy_matmul,
+                window_top=window_top,
             )
     return response, field
 
@@ -549,6 +797,7 @@ def band_matrices(
     ispin: int,
     projector: NDArray[np.complex128] | None = None,
     operator: NDArray[np.complex128] | None = None,
+    window_top: float | None = None,
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """Response and field operators in the band basis at one local k-point.
 
@@ -566,6 +815,8 @@ def band_matrices(
         Orbital projector applied as :math:`(PO + OP)/2` to the response operator.
     operator : ndarray, shape ``(nawf, nawf)``, optional
         The matrix of ``observable='custom'`` (PAO basis, k-independent).
+    window_top : float, optional
+        Window top of the term (:func:`term_window_top`, eV); ``None`` keeps every state.
 
     Returns
     -------
@@ -591,6 +842,7 @@ def band_matrices(
         arry.get(OBSERVABLES[observable].base),
         projector,
         operator,
+        states_in_window(arry['E_k'][ik, :, ispin], window_top),
     )
 
 
@@ -604,6 +856,7 @@ def band_matrices_k(
     base_operator: Sequence[Any] | None = None,
     projector: Any | None = None,
     operator: NDArray[np.complex128] | None = None,
+    inside_window: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """Response and field operators in the band basis from the data of one k-point.
 
@@ -632,6 +885,8 @@ def band_matrices_k(
         Orbital projector applied as :math:`(PO + OP)/2` to the response operator.
     operator : ndarray, shape ``(nawf, nawf)``, optional
         The matrix of ``observable='custom'``.
+    inside_window : ndarray of bool, shape ``(m,)``, optional
+        As :func:`band_pair_k`.
 
     Returns
     -------
@@ -649,10 +904,20 @@ def band_matrices_k(
     # tutorial03 / do_Hall routes do (same eigh ordering, hence the same gauge); the signs of the
     # true velocity are applied afterwards.
     # legacy_matmul: the currents of the Kubo engines were formed with @ (step 2 drops it)
+    window_states = None if inside_window is None else eigenvectors[:, inside_window]
     response, response_sign = response_operator(
-        observable, indices, gradient, base_operator, projector, operator, legacy_matmul=True
+        observable,
+        indices,
+        gradient,
+        base_operator,
+        projector,
+        operator,
+        legacy_matmul=True,
+        window_states=window_states,
     )
     a, b = perturb_split(response, gradient[indices[-1]], eigenvectors, degeneracies)
+    if inside_window is not None:
+        a, b = restrict_pairs(a, b, inside_window)
     if observable == 'spin_torque':
         a = 1j * (energies[:, None] - energies[None, :]) * a
     return response_sign * a, -b

@@ -44,6 +44,7 @@ from .kubo_operators import (
     component_label,
     parse_component,
     physical_bands,
+    term_window_top,
     unit_factor,
 )
 
@@ -300,7 +301,9 @@ def kubo_bastin_response(
         Sheet values (e^2/hbar) for the currents.
     bands : int, optional
         Number of bands in the sums (:func:`.kubo_operators.physical_bands`; default the bands below the
-        projectability shift of a DFT run, every band of a model).
+        projectability shift of a DFT run, every band of a model). With
+        ``pao_hamiltonian(filtered_states='window')`` the sums follow the window of the filtered
+        states of the term (:func:`.kubo_operators.term_window_top`; every state for the charge current).
 
     Returns
     -------
@@ -323,7 +326,8 @@ def kubo_bastin_response(
     for component in components:
         indices = parse_component(observable, component)
         local = {name: np.zeros(grid.size) for name in ('surface', 'intraband', 'sea')}
-        nb = physical_bands(data_controller, bands)
+        nb = physical_bands(data_controller, bands, observable)
+        top = term_window_top(data_controller, observable)
         omega = np.zeros((nk_local, nb, nspin)) if 'intrinsic' in terms else None
         block = max(1, min(BLOCK_ELEMENTS // (grid.size * nb), BLOCK_ELEMENTS // (nb * nb)))
         for ispin in range(nspin):
@@ -332,7 +336,7 @@ def kubo_bastin_response(
                 pairs = np.empty((len(ks), nb, nb), dtype=complex)
                 for i, ik in enumerate(ks):
                     response, field = band_matrices(
-                        data_controller, observable, indices, ik, ispin, projector, operator
+                        data_controller, observable, indices, ik, ispin, projector, operator, top
                     )
                     response, field = response[:nb, :nb], field[:nb, :nb]
                     pairs[i] = response * field.T
