@@ -23,7 +23,8 @@ class RashbaEdelstein(MeshProperty):
     consumers over ``[emin, emax]`` (their files are written too, as dense), then
     :func:`~PAOFLOW.response.do_rashba_edelstein.ree_tensor` runs per rank on the stored
     ``velkp``/``deltakp``.  ``intra_band=True`` streams the window bands'
-    :func:`~PAOFLOW.response.do_rashba_edelstein.ree_intra_products_k` per component into
+    :func:`~PAOFLOW.response.do_rashba_edelstein.ree_intra_diagonals` of the provider pair per
+    component into
     :func:`~PAOFLOW.response.do_rashba_edelstein.ree_intra_from_products`.
     """
 
@@ -116,16 +117,17 @@ class RashbaEdelstein(MeshProperty):
             for texture in self.textures.values():
                 texture.on_k(kp)
             return
-        from ...response.do_Hall import project_current
-        from ...response.do_rashba_edelstein import ree_intra_products_k
+        from ...response.do_rashba_edelstein import ree_intra_diagonals
+        from ...response.kubo_operators import band_pair_k
 
         V = kp.V[:, : kp.bnd]
         for kind, operator in self.operators.items():
+            observable = 'orbital_density' if kind == 'orbital' else 'spin_density'
             for ipol, spol in self.components:
-                op = operator[spol] if self.P is None else project_current(self.P, operator[spol])
-                self._products[(kind, ipol, spol, kp.ispin, kp.ik)] = ree_intra_products_k(
-                    op, kp.dhk[ipol], V, kp.degen
+                O1, O2 = band_pair_k(
+                    observable, (spol, ipol), kp.dhk, V, kp.degen, operator, self.P
                 )
+                self._products[(kind, ipol, spol, kp.ispin, kp.ik)] = ree_intra_diagonals(O1, O2)
 
     def finalize(self, data_controller: DataController) -> None:
         if self.intra_band:

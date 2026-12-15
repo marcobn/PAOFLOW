@@ -74,6 +74,7 @@ acbn0
 nonlocal-velocity
 position-dipoles
 kubo-bastin
+response-engine
 scattering-channels
 landauer-3d-and-hall
 magnetic-fields

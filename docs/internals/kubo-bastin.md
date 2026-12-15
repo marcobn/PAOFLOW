@@ -11,7 +11,8 @@ equations of `linear_response`.
 
 - Code:
   - `response/kubo_kernels.py`: the kernels;
-  - `response/kubo_operators.py`: observables, components, units and the charge sign;
+  - `response/kubo_operators.py`: observables, components, units and the charge sign; its
+    `band_pair_k` forms the band matrices of the older routes too ([Response engine](response-engine.md));
   - `response/kubo_bastin.py`: the static k-loop, MPI reduction and writer;
   - `response/kubo_optical.py`: the optical one;
   - `PAOFLOW.kubo_response` and `PAOFLOW.kubo_optical_response`.

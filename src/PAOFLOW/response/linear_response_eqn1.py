@@ -1,11 +1,17 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from mpi4py import MPI
+
+if TYPE_CHECKING:
+    from ..DataController import DataController
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 import time
 from ..utils.constants import ANGSTROM_AU, ELECTRONVOLT_SI, H_OVER_TPI
-from ..utils.perturb_split import perturb_split
 from ..utils.communication import reduce_full
 from .kubo_bastin import BLOCK_ELEMENTS
 from .kubo_kernels import surface_kernel
@@ -73,52 +79,9 @@ def calc_chi1(data_controller=None, tensor=None):
     nene = len(ene)
     gamma = attr['gamma']
     # ============================================================
-    # use perturb_split() to compute the two numerator matrices
+    # Response and field operators in the band basis
     # ============================================================
-    oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-    oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-    # ============================================================
-    # SHC
-    # ============================================================
-    if attr['response'] == 'shc':
-        spol, jpol, ipol = tensor
-        jksp_op = spin_current(data_controller=data_controller, tensor=tensor)
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    jksp_op[ik, :, :, ispin],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-        jksp_op = None
-
-    # ============================================================
-    # REE
-    # ============================================================
-    if attr['response'] == 'ree':
-        spol, ipol = tensor
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    arry['Sj'][spol, :, :],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-    # ============================================================
-    # CONDUCTIVITY
-    # ============================================================
-    if attr['response'] == 'cond':
-        cpol, ipol = tensor
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    arry['dHksp'][ik, cpol, :, :, ispin],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
+    oper_matrix1, oper_matrix2 = linear_response_pairs(data_controller, attr['response'], tensor)
     # ============================================================
     #
     # RESPONSE CALCULATION
@@ -235,13 +198,6 @@ def eqn1_finish(data_controller, prop_aux, ene, tensor):
     prop_aux_full = None
 
 
-def spin_current(data_controller=None, tensor=None) -> np.ndarray:
-    """Spin current {S_spin, dH_current}/2 of ``tensor = (spin, current, ...)`` at every local k."""
-    from .do_Hall import do_spin_current as spin_current_operator
-
-    return spin_current_operator(data_controller, tensor[0], tensor[1])
-
-
 def linear_response_tensors(
     arry: dict,
     response: str,
@@ -283,3 +239,40 @@ def linear_response_tensors(
             raise ValueError("linear_response(response='shc') needs s_tensor")
         # spin_Hall stores (current, field, spin); this method reads (spin, current, field)
         arry['shc_tensor'] = np.atleast_2d(arry['s_tensor'])[:, [2, 0, 1]]
+
+
+#: Observable of :data:`~PAOFLOW.response.kubo_operators.OBSERVABLES` behind each
+#: ``PAOFLOW.linear_response(response=...)``; the tensor rows are its component indices
+#: (``(spin, current, field)`` for 'shc', ``(spin, field)`` for 'ree', ``(current, field)`` else).
+RESPONSE_OBSERVABLES = {
+    'shc': 'spin_current',
+    'ree': 'spin_density',
+    'cond': 'charge_current',
+    'ahc': 'charge_current',
+}
+
+
+def linear_response_pairs(
+    data_controller: DataController, response: str, tensor: np.ndarray | list[int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Band-basis operator pair of one ``linear_response`` component, every local k and spin.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads ``dHksp``, ``v_k``, ``degen`` and ``Sj``.
+    response : {'shc', 'ree', 'cond', 'ahc'}
+        Key of :data:`RESPONSE_OBSERVABLES`.
+    tensor : array_like of int
+        One row of ``shc_tensor`` or ``ree_tensor``.
+
+    Returns
+    -------
+    oper_matrix1, oper_matrix2 : np.ndarray, shape ``(nk_local, nawf, nawf, nspin)``, complex
+        Response and field operators of
+        :func:`~PAOFLOW.response.kubo_operators.band_pair_arrays`, ``dHksp`` convention.
+    """
+    from .kubo_operators import band_pair_arrays
+
+    indices = tuple(int(i) for i in tensor)
+    return band_pair_arrays(data_controller, RESPONSE_OBSERVABLES[response], indices)

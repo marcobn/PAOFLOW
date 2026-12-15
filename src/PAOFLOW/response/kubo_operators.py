@@ -235,6 +235,312 @@ def unit_factor(data_controller: 'DataController', observable: str, two_dimensio
     return charge_sign(observable) * factor
 
 
+def _product(left: Any, right: Any, legacy_matmul: bool = False) -> Any:
+    """Matrix product of two operators, dense or ``scipy.sparse``.
+
+    Parameters
+    ----------
+    left, right : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+    legacy_matmul : bool
+        Multiply two ndarrays with ``@`` instead of ``np.dot`` (see Notes).
+
+    Returns
+    -------
+    ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+
+    Notes
+    -----
+    Two ndarrays go through ``np.dot``, as in :func:`~PAOFLOW.utils.perturb_split.perturb_split`.
+    The slices ``dHksp[ik, a, :, :, ispin]`` of a DFT run are strided (``dHksp`` is stored with
+    the k index fastest): ``np.dot`` copies them before the BLAS call, while ``@`` multiplies them
+    outside BLAS, with a different rounding (1e-15 relative per element). Before the response
+    engine (15 Dec 2026) ``orbital_Hall`` and ``linear_response('shc')`` formed their currents with
+    ``np.dot``, ``spin_Hall`` and the Kubo engines with ``@``; ``legacy_matmul=True`` keeps the
+    latter bit for bit until step 2 of ``docs/internals/response-engine.md``. A sparse operand
+    (the sparse backend) always goes through ``@``.
+    """
+    from scipy.sparse import issparse
+
+    if legacy_matmul or issparse(left) or issparse(right):
+        return left @ right
+    return np.dot(left, right)
+
+
+def current_operator(operator: Any, gradient: Any, legacy_matmul: bool = False) -> Any:
+    """Symmetrized current :math:`\\tfrac12\\{O, \\partial_a H\\}` of an operator.
+
+    Parameters
+    ----------
+    operator : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        :math:`O` in the PAO basis (``Sj[s]``, ``Lj[l]``).
+    gradient : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        :math:`\\partial H/\\partial k_a` in the PAO basis (``dHksp`` of one k-point).
+    legacy_matmul : bool
+        Products with ``@`` instead of ``np.dot`` (:func:`_product`).
+
+    Returns
+    -------
+    ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        :math:`(O\\,\\partial_a H + \\partial_a H\\,O)/2`, in the ``dHksp`` convention (minus the
+        current of :math:`\\hbar v`).
+    """
+    return 0.5 * (
+        _product(operator, gradient, legacy_matmul) + _product(gradient, operator, legacy_matmul)
+    )
+
+
+def project_operator(projector: Any, operator: Any) -> Any:
+    """Orbital (site) projection :math:`\\tfrac12(PO + OP)` of an operator.
+
+    Parameters
+    ----------
+    projector : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+        :math:`P`, e.g. ``do_projection_operator`` of a list of sites.
+    operator : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+
+    Returns
+    -------
+    ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``
+    """
+    return 0.5 * (_product(projector, operator) + _product(operator, projector))
+
+
+def response_operator(
+    observable: str,
+    indices: tuple[int, ...],
+    gradient: Sequence[Any],
+    base_operator: Sequence[Any] | None = None,
+    projector: Any | None = None,
+    operator: NDArray[np.complex128] | None = None,
+    legacy_matmul: bool = False,
+) -> tuple[Any, float]:
+    """Response operator of an observable in the PAO basis, in the ``dHksp`` convention.
+
+    Parameters
+    ----------
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`.
+    gradient : sequence of 3 matrices, shape ``(nawf, nawf)``
+        ``dHksp`` of one k-point (:math:`-\\partial H/\\partial k_l`, eV bohr).
+    base_operator : sequence of 3 matrices, optional
+        ``Sj`` or ``Lj``, for the observables built on one.
+    projector : matrix, shape ``(nawf, nawf)``, optional
+        Orbital projector applied as :func:`project_operator`.
+    operator : ndarray or scipy.sparse matrix, shape ``(nawf, nawf)``, optional
+        The matrix of ``observable='custom'``.
+    legacy_matmul : bool
+        Form the spin and orbital currents with ``@`` (:func:`_product`).
+
+    Returns
+    -------
+    response : matrix, shape ``(nawf, nawf)``
+        ``dHksp[a]`` (charge current), :func:`current_operator` of ``base_operator[s]`` and
+        ``dHksp[a]`` (spin and orbital currents), ``base_operator[s]`` (densities and torques) or
+        ``operator``, projected when ``projector`` is given.
+    sign : float
+        Sign that turns ``response`` into the operator of :data:`OBSERVABLES`: -1 for the
+        currents (:math:`\\hbar v = -` ``dHksp``), +1 otherwise.
+
+    Raises
+    ------
+    ValueError
+        ``observable='custom'`` without ``operator``.
+    KeyError
+        An observable built on ``Sj`` / ``Lj`` without ``base_operator``.
+    """
+    from scipy.sparse import issparse
+
+    spec = OBSERVABLES[observable]
+    if observable == 'custom':
+        if operator is None:
+            raise ValueError("observable='custom' needs operator")
+        response = operator if issparse(operator) else np.asarray(operator, dtype=complex)
+        sign = 1.0
+    elif spec.base is None:
+        response, sign = gradient[indices[0]], -1.0
+    else:
+        if base_operator is None:
+            raise KeyError(
+                f'{observable} needs {spec.base} (PAOFLOW.spin_operator / orbital_operator)'
+            )
+        momentum = base_operator[indices[0]]
+        if spec.current:
+            direction = gradient[indices[1]]
+            response, sign = current_operator(momentum, direction, legacy_matmul), -1.0
+        else:
+            response, sign = momentum, 1.0
+    if projector is not None:
+        response = project_operator(projector, response)
+    return response, sign
+
+
+def band_pair_k(
+    observable: str,
+    indices: tuple[int, ...],
+    gradient: Sequence[Any],
+    eigenvectors: NDArray[np.complex128],
+    degeneracies: Sequence[Any],
+    base_operator: Sequence[Any] | None = None,
+    projector: Any | None = None,
+    operator: NDArray[np.complex128] | None = None,
+    legacy_matmul: bool = False,
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """Response and field operators in the band basis at one k-point, ``dHksp`` convention.
+
+    The single provider of band matrices of the linear-response routes: ``do_Hall`` (anomalous,
+    spin and orbital Hall), the ``linear_response_eqn*`` modules, ``do_conductivity``, the
+    intraband ``do_rashba_edelstein``, the Kubo-Bastin engines (through :func:`band_matrices_k`)
+    and their sparse properties. Matrices may be ndarrays or scipy sparse matrices.
+
+    Parameters
+    ----------
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`; the last index is the field direction.
+    gradient : sequence of 3 matrices, shape ``(nawf, nawf)``
+        ``dHksp`` of this k-point (eV bohr).
+    eigenvectors : ndarray, shape ``(nawf, m)``, complex
+        Eigenvectors of :math:`H(\\mathbf k)` (columns).
+    degeneracies : sequence of index arrays
+        Degenerate groups of this k-point (``degen[ispin][ik]``).
+    base_operator : sequence of 3 matrices, optional
+        ``Sj`` or ``Lj``, for the observables built on one.
+    projector : matrix, shape ``(nawf, nawf)``, optional
+        Orbital projector of the response operator.
+    operator : ndarray, shape ``(nawf, nawf)``, optional
+        The matrix of ``observable='custom'``.
+    legacy_matmul : bool
+        Form the spin and orbital currents with ``@``, the floating-point order of ``spin_Hall``
+        and the Kubo engines before 15 Dec 2026 (:func:`_product`).
+
+    Returns
+    -------
+    response, field : ndarray, shape ``(m, m)``, complex
+        :func:`response_operator` and ``dHksp[indices[-1]]`` in the band basis, the degenerate
+        groups rotated to diagonalise the response (:func:`perturb_split`). No sign is applied:
+        these are the matrices the older routes multiply (``jksp``, ``pksp``).
+
+    Raises
+    ------
+    ValueError, KeyError
+        As :func:`response_operator`.
+
+    Notes
+    -----
+    This is the one place where the band matrices of every route are formed; a change of the
+    states entering the band sums (``docs/internals/response-engine.md``) goes here.
+    """
+    response, _ = response_operator(
+        observable, indices, gradient, base_operator, projector, operator, legacy_matmul
+    )
+    return perturb_split(response, gradient[indices[-1]], eigenvectors, degeneracies)
+
+
+def band_pair(
+    data_controller: 'DataController',
+    observable: str,
+    indices: tuple[int, ...],
+    ik: int,
+    ispin: int,
+    projector: Any | None = None,
+    operator: NDArray[np.complex128] | None = None,
+    base_operator: Sequence[Any] | None = None,
+    legacy_matmul: bool = False,
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """:func:`band_pair_k` from the arrays of the DataController, at one local k-point.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads ``dHksp``, ``v_k``, ``degen`` and ``Sj`` / ``Lj``.
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`.
+    ik, ispin : int
+        Local k-point and spin channel.
+    projector : matrix, shape ``(nawf, nawf)``, optional
+        Orbital projector of the response operator.
+    operator : ndarray, shape ``(nawf, nawf)``, optional
+        The matrix of ``observable='custom'``.
+    base_operator : sequence of 3 matrices, optional
+        Replaces the ``Sj`` / ``Lj`` array of the DataController.
+    legacy_matmul : bool
+        As :func:`band_pair_k`.
+
+    Returns
+    -------
+    response, field : ndarray, shape ``(nawf, nawf)``, complex
+        As :func:`band_pair_k`.
+    """
+    arry = data_controller.data_arrays
+    if base_operator is None:
+        base_operator = arry.get(OBSERVABLES[observable].base)
+    return band_pair_k(
+        observable,
+        indices,
+        arry['dHksp'][ik, :, :, :, ispin],
+        arry['v_k'][ik, :, :, ispin],
+        arry['degen'][ispin][ik],
+        base_operator,
+        projector,
+        operator,
+        legacy_matmul,
+    )
+
+
+def band_pair_arrays(
+    data_controller: 'DataController',
+    observable: str,
+    indices: tuple[int, ...],
+    projector: Any | None = None,
+    spins: Sequence[int] | None = None,
+    legacy_matmul: bool = False,
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """:func:`band_pair` of every local k-point, stacked.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        As :func:`band_pair`.
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`.
+    projector : matrix, shape ``(nawf, nawf)``, optional
+        Orbital projector of the response operator.
+    spins : sequence of int, optional
+        Spin channels to compute, in order; default every channel.
+    legacy_matmul : bool
+        As :func:`band_pair_k`.
+
+    Returns
+    -------
+    response, field : ndarray, shape ``(nk_local, nawf, nawf, len(spins))``, complex
+        The arrays the older routes stored (``jksp``/``pksp``, ``oper_matrix1``/``oper_matrix2``).
+    """
+    dHksp = data_controller.data_arrays['dHksp']
+    nk_local, _, nawf, _, nspin = dHksp.shape
+    spins = list(range(nspin)) if spins is None else list(spins)
+    response = np.empty((nk_local, nawf, nawf, len(spins)), dtype=complex)
+    field = np.empty_like(response)
+    for ik in range(nk_local):
+        for i, ispin in enumerate(spins):
+            response[ik, :, :, i], field[ik, :, :, i] = band_pair(
+                data_controller,
+                observable,
+                indices,
+                ik,
+                ispin,
+                projector,
+                legacy_matmul=legacy_matmul,
+            )
+    return response, field
+
+
 def band_matrices(
     data_controller: 'DataController',
     observable: str,
@@ -303,6 +609,8 @@ def band_matrices_k(
 
     The body of :func:`band_matrices`, shared with the sparse backend
     (:mod:`PAOFLOW.sparse.properties.kubo`); matrices may be ndarrays or scipy sparse matrices.
+    The matrices of :func:`band_pair_k` with the signs of :data:`OBSERVABLES` applied; the
+    currents are formed with ``@`` (``legacy_matmul``), as before 15 Dec 2026.
 
     Parameters
     ----------
@@ -337,31 +645,14 @@ def band_matrices_k(
     KeyError
         An observable built on ``Sj`` / ``Lj`` without ``base_operator``.
     """
-    spec = OBSERVABLES[observable]
     # The operators are built from dHksp (= -hbar v) and rotated in the degenerate subspaces as the
     # tutorial03 / do_Hall routes do (same eigh ordering, hence the same gauge); the signs of the
     # true velocity are applied afterwards.
-    field = gradient[indices[-1]]
-    if observable == 'custom':
-        if operator is None:
-            raise ValueError("observable='custom' needs operator")
-        response, response_sign = np.asarray(operator, dtype=complex), 1.0
-    elif spec.base is None:
-        response, response_sign = gradient[indices[0]], -1.0
-    else:
-        if base_operator is None:
-            raise KeyError(
-                f'{observable} needs {spec.base} (PAOFLOW.spin_operator / orbital_operator)'
-            )
-        momentum = base_operator[indices[0]]
-        if spec.current:
-            direction = gradient[indices[1]]
-            response, response_sign = 0.5 * (momentum @ direction + direction @ momentum), -1.0
-        else:
-            response, response_sign = momentum, 1.0
-    if projector is not None:
-        response = 0.5 * (projector @ response + response @ projector)
-    a, b = perturb_split(response, field, eigenvectors, degeneracies)
+    # legacy_matmul: the currents of the Kubo engines were formed with @ (step 2 drops it)
+    response, response_sign = response_operator(
+        observable, indices, gradient, base_operator, projector, operator, legacy_matmul=True
+    )
+    a, b = perturb_split(response, gradient[indices[-1]], eigenvectors, degeneracies)
     if observable == 'spin_torque':
         a = 1j * (energies[:, None] - energies[None, :]) * a
     return response_sign * a, -b

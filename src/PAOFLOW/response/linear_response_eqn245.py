@@ -13,7 +13,7 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 
 from .kubo_units import conductivity_conversion, sheet_unit
-from ..utils.perturb_split import perturb_split
+from .linear_response_eqn1 import linear_response_pairs
 from ..utils.communication import reduce_full
 from ..utils.smearing import gaussian, intgaussian
 
@@ -33,21 +33,11 @@ def calc_chi(data_controller):
 
     if attr['response'] == 'shc' and attr['full_chi2'] and attr['t_odd'] == False:
         for tensor in arry['shc_tensor']:
-            spol, ipol = tensor[0], tensor[2]
             if rank == 0:
                 start_time = time.time()
-            jdHksp = do_spin_current(data_controller=data_controller, tensor=tensor)
-            oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            for ik in range(jdHksp.shape[0]):
-                for ispin in range(jdHksp.shape[3]):
-                    oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = perturb_split(
-                        jdHksp[ik, :, :, ispin],
-                        arry['dHksp'][ik, ipol, :, :, ispin],
-                        arry['v_k'][ik, :, :, ispin],
-                        arry['degen'][ispin][ik],
-                    )
-            jdHksp = None
+            oper_matrix1, oper_matrix2 = linear_response_pairs(
+                data_controller, attr['response'], tensor
+            )
             calc_chi2(
                 data_controller=data_controller,
                 tensor=tensor,
@@ -56,7 +46,6 @@ def calc_chi(data_controller):
                 oper_matrix2=oper_matrix2,
             )
             oper_matrix1 = oper_matrix2 = None
-            jdHksp = None
             if rank == 0:
                 end_time = time.time()
                 total_time = (end_time - start_time) / 60.0
@@ -67,23 +56,11 @@ def calc_chi(data_controller):
     if attr['response'] == 'shc' and attr['t_odd'] == True:
         if attr['intraband'] or attr['interband']:
             for tensor in arry['shc_tensor']:
-                spol, ipol = tensor[0], tensor[2]
                 if rank == 0:
                     start_time = time.time()
-                jdHksp = do_spin_current(data_controller=data_controller, tensor=tensor)
-                oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                for ik in range(jdHksp.shape[0]):
-                    for ispin in range(jdHksp.shape[3]):
-                        oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = (
-                            perturb_split(
-                                jdHksp[ik, :, :, ispin],
-                                arry['dHksp'][ik, ipol, :, :, ispin],
-                                arry['v_k'][ik, :, :, ispin],
-                                arry['degen'][ispin][ik],
-                            )
-                        )
-                jdHksp = None
+                oper_matrix1, oper_matrix2 = linear_response_pairs(
+                    data_controller, attr['response'], tensor
+                )
                 if attr['intraband']:
                     fermi_surf(
                         data_controller=data_controller,
@@ -101,7 +78,6 @@ def calc_chi(data_controller):
                         oper_matrix2=oper_matrix2,
                     )
                 oper_matrix1 = oper_matrix2 = None
-                jdHksp = None
                 if rank == 0:
                     end_time = time.time()
                     total_time = (end_time - start_time) / 60.0
@@ -115,17 +91,9 @@ def calc_chi(data_controller):
         for tensor in arry['ree_tensor']:
             if rank == 0:
                 start_time = time.time()
-            spol, ipol = tensor[0], tensor[1]
-            oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            for ik in range(nk):
-                for ispin in range(nspin):
-                    oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = perturb_split(
-                        arry['Sj'][spol, :, :],
-                        arry['dHksp'][ik, ipol, :, :, ispin],
-                        arry['v_k'][ik, :, :, ispin],
-                        arry['degen'][ispin][ik],
-                    )
+            oper_matrix1, oper_matrix2 = linear_response_pairs(
+                data_controller, attr['response'], tensor
+            )
             calc_chi2(
                 data_controller=data_controller,
                 tensor=tensor,
@@ -144,19 +112,9 @@ def calc_chi(data_controller):
             for tensor in arry['ree_tensor']:
                 if rank == 0:
                     start_time = time.time()
-                spol, ipol = tensor[0], tensor[1]
-                oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                for ik in range(nk):
-                    for ispin in range(nspin):
-                        oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = (
-                            perturb_split(
-                                arry['Sj'][spol, :, :],
-                                arry['dHksp'][ik, ipol, :, :, ispin],
-                                arry['v_k'][ik, :, :, ispin],
-                                arry['degen'][ispin][ik],
-                            )
-                        )
+                oper_matrix1, oper_matrix2 = linear_response_pairs(
+                    data_controller, attr['response'], tensor
+                )
                 if attr['intraband']:
                     fermi_surf(
                         data_controller=data_controller,
@@ -183,17 +141,9 @@ def calc_chi(data_controller):
         for tensor in arry['ree_tensor']:
             if rank == 0:
                 start_time = time.time()
-            cpol, ipol = tensor[0], tensor[1]
-            oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-            for ik in range(nk):
-                for ispin in range(nspin):
-                    oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = perturb_split(
-                        arry['dHksp'][ik, cpol, :, :, ispin],
-                        arry['dHksp'][ik, ipol, :, :, ispin],
-                        arry['v_k'][ik, :, :, ispin],
-                        arry['degen'][ispin][ik],
-                    )
+            oper_matrix1, oper_matrix2 = linear_response_pairs(
+                data_controller, attr['response'], tensor
+            )
             calc_chi2(
                 data_controller=data_controller,
                 tensor=tensor,
@@ -212,19 +162,9 @@ def calc_chi(data_controller):
             for tensor in arry['ree_tensor']:
                 if rank == 0:
                     start_time = time.time()
-                cpol, ipol = tensor[0], tensor[1]
-                oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-                for ik in range(nk):
-                    for ispin in range(nspin):
-                        oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin] = (
-                            perturb_split(
-                                arry['dHksp'][ik, cpol, :, :, ispin],
-                                arry['dHksp'][ik, ipol, :, :, ispin],
-                                arry['v_k'][ik, :, :, ispin],
-                                arry['degen'][ispin][ik],
-                            )
-                        )
+                oper_matrix1, oper_matrix2 = linear_response_pairs(
+                    data_controller, attr['response'], tensor
+                )
                 if attr['intraband']:
                     fermi_surf(
                         data_controller=data_controller,
@@ -567,10 +507,3 @@ def eqn245_finish(data_controller, local_response, ene, kind, prop, tensor, ispi
         unit2 = sheet_unit(unit2)
     data_controller.write_file_row_col_units(fname, ene, aux_full, unit1, unit2)
     aux_full = None
-
-
-def do_spin_current(data_controller=None, tensor=None) -> np.ndarray:
-    """Spin current {S_spin, dH_current}/2 of ``tensor = (spin, current, ...)`` at every local k."""
-    from .do_Hall import do_spin_current as spin_current_operator
-
-    return spin_current_operator(data_controller, tensor[0], tensor[1])

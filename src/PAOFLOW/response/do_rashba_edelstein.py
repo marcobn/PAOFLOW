@@ -1,4 +1,11 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from mpi4py import MPI
+
+if TYPE_CHECKING:
+    import numpy as np
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
@@ -279,12 +286,36 @@ def ree_intra_products_k(operator, dH_i, v_k, degen):
     (spin_velocity, velocity_squared) : tuple of np.ndarray, shape ``(m,)``
         Diagonals of ``O1 * O2`` and ``O2 * O2``, both projected in the basis
         that diagonalizes ``operator`` inside each degenerate group.
+
+    Notes
+    -----
+    The pair is that of :func:`~PAOFLOW.response.kubo_operators.band_pair_k` for the operator
+    given (``observable='custom'``); the routes themselves call :func:`ree_intra_diagonals` on
+    the density pair of the provider.
+    """
+    from .kubo_operators import band_pair_k
+
+    O1, O2 = band_pair_k('custom', (0,), (dH_i,), v_k, degen, operator=operator)
+    return ree_intra_diagonals(O1, O2)
+
+
+def ree_intra_diagonals(O1: np.ndarray, O2: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Band-diagonal products of the intraband Rashba-Edelstein response at one k-point.
+
+    Parameters
+    ----------
+    O1, O2 : np.ndarray, shape ``(m, m)``, complex
+        Spin (or orbital) density and ``dH/dk`` along the field in the band basis
+        (:func:`~PAOFLOW.response.kubo_operators.band_pair_k`, ``spin_density`` /
+        ``orbital_density``).
+
+    Returns
+    -------
+    (spin_velocity, velocity_squared) : tuple of np.ndarray, shape ``(m,)``, complex
+        Diagonals of ``O1 * O2`` and ``O2 * O2``.
     """
     import numpy as np
 
-    from ..utils.perturb_split import perturb_split
-
-    O1, O2 = perturb_split(operator, dH_i, v_k, degen)
     return np.diagonal(O1 * O2), np.diagonal(O2 * O2)
 
 
@@ -305,15 +336,18 @@ def do_rashba_edelstein_intra(data_controller, prefix_file, ene, delta, ipol, sp
     nktot = arrays['pksp'].shape[0]
     nawf = attributes['nawf']
 
+    from .kubo_operators import band_pair
+
+    observable = 'orbital_density' if prefix_file == 'orbital' else 'spin_density'
     spin_velocity = np.zeros((nktot, nawf, nspin), dtype=complex)
     velocity_squared = np.zeros((nktot, nawf, nspin), dtype=complex)
     for ik in range(nktot):
         for ispin in range(nspin):
-            spin_velocity[ik, :, ispin], velocity_squared[ik, :, ispin] = ree_intra_products_k(
-                0.5 * (P @ Op1[spol, :, :] + Op1[spol, :, :] @ P),
-                arrays['dHksp'][ik, ipol, :, :, ispin],
-                arrays['v_k'][ik, :, :, ispin],
-                arrays['degen'][ispin][ik],
+            O1, O2 = band_pair(
+                data_controller, observable, (spol, ipol), ik, ispin, P, base_operator=Op1
+            )
+            spin_velocity[ik, :, ispin], velocity_squared[ik, :, ispin] = ree_intra_diagonals(
+                O1, O2
             )
 
     for ispin in range(nspin):
