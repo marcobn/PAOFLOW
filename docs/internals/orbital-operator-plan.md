@@ -115,16 +115,24 @@ doubling of `adhoc_SO`. $\hat L$ acts on the orbital part.
 
 ```python
 paoflow.orbital_operator()                                          # atomic, unchanged default
-paoflow.orbital_operator(method='sphere')                           # radii: half the nearest-neighbour distance
+paoflow.orbital_operator(method='sphere')                           # radii: bonds split where the free-atom densities cross
 paoflow.orbital_operator(method='sphere', radii={'Mo': 2.3, 'S': 2.2}, l_max=7)
 paoflow.orbital_Hall(...)                                           # uses the operator built above
 ```
 
 - `method='atomic' | 'sphere'`, stored in `attr['orbital_operator']`. `arrays['Lj']` always keeps the
   atomic operator, for the consumers that stay atomic.
-- `radii` in bohr per species. The default is half the shortest distance from an atom of the species to
-  any other atom (spheres never overlap). Unknown labels, non-positive radii and overlapping spheres raise
-  `ValueError`.
+- `radii` in bohr per species. The default (since 16 Dec 2026) splits every bond short enough for the
+  spheres to meet ($d_{ab} < d_{\min,a} + d_{\min,b}$) at the point where the spherical densities of the free
+  pseudo-atoms are equal, $n_a(x) = n_b(d_{ab} - x)$ (UPF `PP_RHOATOM`, POTCAR atomic density;
+  `atomic_densities`, `bond_split`). The crossing closest to the middle is taken within 25–75% of the bond,
+  otherwise the end of that range on the side of the weaker density. $R_a = \min_b s_{ab}$, and a species
+  takes the smallest $R$ of its atoms, so $R_a + R_b \le d_{ab}$ and the spheres touch along the shortest
+  bonds. Equal atoms, or a species without a density, give half the bond: the earlier default. Unknown
+  labels, non-positive radii and overlapping spheres raise `ValueError`.
+- `dos(pdos_method='sphere')` prints, on rank 0, the electrons of the occupied states in every sphere by
+  $l$, in the interstitial (with its share of the total) and in all, next to `nelec`. Nothing new is
+  written to a file.
 - The setup (tables, expansions, PAW term) goes in `arrays['_LS_setup']`. The operator at the local
   k-points is built on first use and cached in `arrays['orbital_operator_k']`, with the grid it was built
   on (`orbital_operator_geometry`). A new grid rebuilds it. A basis that differs from `v_k` (a doubled
@@ -245,7 +253,8 @@ Validation (`validation/orbital_sphere_operator_2026-12-15`, `sphere_pdos_librar
 ## Decisions
 
 1. Route B (real-space one-centre expansions), not the plane waves of route A.
-2. Default radii: half the nearest-neighbour distance per species; `radii=` overrides.
+2. Default radii: touching spheres that split the bonds where the free-atom densities cross (16 Dec 2026;
+   half the nearest-neighbour distance before, still the result between equal atoms); `radii=` overrides.
 3. Ultrasoft without all-electron partial waves: raise. Fully relativistic PAW: raise.
 4. Phase 1 consumers: the orbital currents and densities of `orbital_Hall`, `kubo_response` and
    `kubo_optical_response`, dense and sparse. Textures and the orbital Edelstein response raise (phase 2).
@@ -263,5 +272,10 @@ Validation (`validation/orbital_sphere_operator_2026-12-15`, `sphere_pdos_librar
   (`pao_orbital_signs`, `calc_ylmg`); `build_L_from_orb` and the ad-hoc spin–orbit kernels did not. They now
   share `do_spin_orbit._angular_momentum_matrices`, which applies the signs (magnetic-fields note, item 2;
   GaAs spin texture against the fully relativistic run: correlation −0.997 before, +0.997 after).
-- Radii: the result depends on them in MoS2 (−6% to −10% for −10%) much more than in Fe. A choice tied
-  to the charge density (touching spheres, or Bader-like radii) would make the operator less arbitrary.
+- Radii: the result depends on them in MoS2 (−6% to −10% for −10%) much more than in Fe. Since 16 Dec
+  2026 the default splits the bonds where the free-atom densities cross. In MoS2 the crossing is close to
+  the middle of the Mo–S bond (Mo 2.308, S 2.252 bohr against 2.280 for both): the Mo density holds the
+  4s4p semicore. The interstitial keeps 4.86 of the 26 electrons (18.7%), and the window OHC moves by
+  +0.8% (`validation/sphere_radii_MoS2_2026-12-16`). Covalent radii (Mo 2.712, S 1.849 bohr) leave 23%
+  in the interstitial and raise the window OHC by 8%. Bader-like radii, from the self-consistent density,
+  remain an option.

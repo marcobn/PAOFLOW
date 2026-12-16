@@ -126,6 +126,11 @@ class SpherePdosAccumulator:
     channel_sums : np.ndarray, shape (nspin, n_channels, ne)
     interstitial_sums : np.ndarray, shape (nspin, ne)
         This rank's partial sums, reduced by :meth:`finalize`.
+    charge_sums : np.ndarray, shape (nspin, n_channels)
+    interstitial_charges : np.ndarray, shape (nspin,)
+        This rank's occupied weights
+        (:func:`~PAOFLOW.spectrum.sphere_pdos.occupied_sphere_charges`), reported by
+        :meth:`finalize`.
     """
 
     def __init__(
@@ -152,6 +157,8 @@ class SpherePdosAccumulator:
         self.labels = sphere_channel_labels(self.setup.pao_catalog, l_max)
         self.channel_sums = np.zeros((attr['nspin'], len(self.labels), ne))
         self.interstitial_sums = np.zeros((attr['nspin'], ne))
+        self.charge_sums = np.zeros((attr['nspin'], len(self.labels)))
+        self.interstitial_charges = np.zeros(attr['nspin'])
 
     def on_k(self, kp: KPoint) -> None:
         """Add ``w_cn G(ene - E_n)`` of the window states ``E[:bnd]`` at one k-point.
@@ -186,11 +193,18 @@ class SpherePdosAccumulator:
         G = func(self.ene[:, None], kp.E[None, :nev], widths[None, :])
         self.channel_sums[kp.ispin] += weights @ G.T
         self.interstitial_sums[kp.ispin] += (1.0 - weights.sum(axis=0)) @ G.T
+        channels, interstitial = sphere_pdos.occupied_sphere_charges(
+            weights[None], np.asarray(kp.E[:nev])[None]
+        )
+        self.charge_sums[kp.ispin] += channels
+        self.interstitial_charges[kp.ispin] += interstitial
 
     def finalize(self, data_controller: DataController) -> None:
         """Reduce, normalize and write the files of
-        :func:`~PAOFLOW.spectrum.sphere_pdos.write_sphere_pdos_files` (``pdosdk``)."""
-        from ...spectrum.sphere_pdos import write_sphere_pdos_files
+        :func:`~PAOFLOW.spectrum.sphere_pdos.write_sphere_pdos_files` (``pdosdk``), then print
+        the electrons in the spheres (:func:`~PAOFLOW.spectrum.sphere_pdos.report_sphere_charges`).
+        """
+        from ...spectrum.sphere_pdos import report_sphere_charges, write_sphere_pdos_files
 
         write_sphere_pdos_files(
             data_controller,
@@ -199,4 +213,7 @@ class SpherePdosAccumulator:
             self.interstitial_sums,
             self.labels,
             adaptive=True,
+        )
+        report_sphere_charges(
+            data_controller, self.setup, self.charge_sums, self.interstitial_charges
         )

@@ -3,7 +3,8 @@
 Gaussian orbitals in large cells. The one-centre expansions are checked against a direct
 quadrature of the orbitals inside the sphere with the angular momentum applied by finite
 differences, independent of the harmonic expansion; the on-site blocks against the radial weights
-of the atomic matrices; the k-dependence against time reversal; the radii against overlap.
+of the atomic matrices; the k-dependence against time reversal; the radii against overlap and,
+with exponential densities, against the analytic crossing of the densities.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ from PAOFLOW.hamiltonian.orbital_angular_momentum import (
 )
 from PAOFLOW.hamiltonian.position_dipoles import build_position_tables, enumerate_pao_pairs
 from PAOFLOW.hamiltonian.sphere_angular_momentum import (
+    SPHERE_SPLIT_RANGE,
     SphereOperatorSetup,
     angular_momentum_blocks,
+    bond_split,
     build_sphere_expansions,
     default_sphere_radii,
     partial_wave_radial_inside,
@@ -224,6 +227,68 @@ def test_radii_default_overlap_and_labels():
         sphere_radii(catalog, BOX, {'C': 1.0})
     with pytest.raises(ValueError, match='positive'):
         sphere_radii(catalog, BOX, {'A': -1.0})
+
+
+DENSITY_MESH = np.linspace(1.0e-3, 30.0, 30001)
+
+
+def _exponential(decay: float, scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    r"""``(r, n)`` with :math:`n = c\,e^{-r/\lambda}`, the layout of ``atomic_densities``."""
+    return DENSITY_MESH, scale * np.exp(-DENSITY_MESH / decay)
+
+
+def _crossing(decay_a: float, decay_b: float, distance: float, ratio: float = 1.0) -> float:
+    r"""Where :math:`c_a e^{-x/\lambda_a} = c_b e^{-(d - x)/\lambda_b}`; ratio = c_a/c_b."""
+    return (np.log(ratio) + distance / decay_b) / (1.0 / decay_a + 1.0 / decay_b)
+
+
+def test_bond_split_at_the_crossing_of_the_densities():
+    distance = 4.0
+    big, small = _exponential(1.2), _exponential(0.8)
+    expected = _crossing(1.2, 0.8, distance)  # 2.4 bohr: the larger atom takes more of the bond
+    assert bond_split(big, small, distance) == pytest.approx(expected, abs=1e-5)
+    assert bond_split(small, big, distance) == pytest.approx(distance - expected, abs=1e-5)
+    # equal or missing densities: the middle
+    assert bond_split(big, _exponential(1.2), distance) == pytest.approx(0.5 * distance)
+    assert bond_split(big, None, distance) == pytest.approx(0.5 * distance)
+    # a density that dominates the whole range: its end on the side of the weaker atom
+    strong = _exponential(1.2, scale=1.0e6)
+    assert _crossing(1.2, 0.8, distance, 1.0e6) > SPHERE_SPLIT_RANGE[1] * distance
+    assert bond_split(strong, small, distance) == pytest.approx(SPHERE_SPLIT_RANGE[1] * distance)
+    assert bond_split(small, strong, distance) == pytest.approx(SPHERE_SPLIT_RANGE[0] * distance)
+
+
+def test_radii_touch_where_the_densities_cross():
+    catalog = _two_sites()
+    distance = float(np.linalg.norm(TAU_B))
+    densities = {'A': _exponential(1.2), 'B': _exponential(0.8)}
+    radii = default_sphere_radii(catalog, BOX, densities)
+    split = _crossing(1.2, 0.8, distance)
+    assert radii == pytest.approx({'A': split, 'B': distance - split}, abs=1e-5)
+    assert radii['A'] > radii['B']
+    np.testing.assert_allclose(
+        sphere_radii(catalog, BOX, densities=densities), [radii['A'], radii['B']]
+    )
+    # one density for both species, or none for one of them: the middle of the bond
+    same = default_sphere_radii(catalog, BOX, {'A': _exponential(1.0), 'B': _exponential(1.0)})
+    assert same == pytest.approx({'A': 0.5 * distance, 'B': 0.5 * distance})
+    missing = default_sphere_radii(catalog, BOX, {'A': _exponential(1.2), 'B': None})
+    assert missing == pytest.approx({'A': 0.5 * distance, 'B': 0.5 * distance})
+
+
+def test_radii_take_the_shortest_bond_of_every_species():
+    """A-B-A on a line, the second bond longer: no two spheres overlap, A keeps its smallest R."""
+    short, long = 3.0, 3.6
+    taus = np.array([[0.0, 0.0, 0.0], [short, 0.0, 0.0], [short + long, 0.0, 0.0]])
+    catalog = _catalog(
+        [_species('A', SHELLS_A), _species('B', SHELLS_B), _species('A', SHELLS_A)], taus
+    )
+    densities = {'A': _exponential(1.2), 'B': _exponential(0.8)}
+    radii = default_sphere_radii(catalog, BOX, densities)
+    assert radii['B'] == pytest.approx(short - _crossing(1.2, 0.8, short), abs=1e-5)
+    assert radii['A'] == pytest.approx(_crossing(1.2, 0.8, short), abs=1e-5)
+    assert radii['A'] + radii['B'] <= short + 1e-9
+    sphere_radii(catalog, BOX, densities=densities)  # no overlap error
 
 
 def test_partial_wave_integrals_stop_at_the_radius():

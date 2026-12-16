@@ -42,6 +42,9 @@ SPHERE_PDOS_L_MAX = 4
 ANGULAR_LETTERS = 'spdfghik'
 #: Bytes of scratch of one block of k-points in :func:`sphere_weights_on_grid`.
 _BLOCK_BYTES = 5.0e8
+#: Highest energy (eV above the Fermi energy) of the states counted in the sphere charges: the
+#: top of the valence band sits at zero in insulators.
+OCCUPIED_TOLERANCE = 1.0e-3
 
 
 def sphere_channel_labels(pao_catalog, l_max: int) -> list[str]:
@@ -286,6 +289,126 @@ def broadening(
     return function(np.asarray(band_energies)[..., None], energy_grid, widths[..., None])
 
 
+def occupied_sphere_charges(
+    weights: NDArray[np.float64],
+    energies: NDArray[np.float64],
+    tolerance: float = OCCUPIED_TOLERANCE,
+) -> tuple[NDArray[np.float64], float]:
+    """Sphere and interstitial weights of the occupied states, summed over the k-points given.
+
+    Parameters
+    ----------
+    weights : ndarray, shape ``(nk, n_channels, nb)``
+        :func:`sphere_weights_on_grid`.
+    energies : ndarray, shape ``(nk, nb)``
+        Band energies (eV) from the Fermi energy.
+    tolerance : float, optional
+        States with :math:`\\varepsilon_{n\\mathbf k} \\le` ``tolerance`` are occupied.
+
+    Returns
+    -------
+    channels : ndarray, shape ``(n_channels,)``
+        :math:`\\sum_{\\mathbf k}\\sum_{n\\,\\rm occ} w_{c,n\\mathbf k}` (states, not yet
+        divided by the number of k-points).
+    interstitial : float
+        The same with :math:`1 - \\sum_c w_{c,n\\mathbf k}`.
+    """
+    occupied = (np.asarray(energies) <= tolerance).astype(float)
+    weights = np.asarray(weights)
+    channels = np.einsum('kcn,kn->c', weights, occupied)
+    interstitial = float(np.sum((1.0 - weights.sum(axis=1)) * occupied))
+    return channels, interstitial
+
+
+def report_sphere_charges(
+    data_controller,
+    setup,
+    channel_charges: NDArray[np.float64],
+    interstitial_charges: NDArray[np.float64],
+) -> dict | None:
+    """Reduce the occupied sphere weights of the ranks and print the electrons in every sphere.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        ``nkpnts``, ``nspin``, ``dftSO``, ``nelec``.
+    setup : SphereOperatorSetup
+        The spheres
+        (:func:`~PAOFLOW.hamiltonian.sphere_angular_momentum.build_sphere_operator_setup`).
+    channel_charges : ndarray, shape ``(nspin, natoms * (l_max + 1))``
+        This rank's sums of :func:`occupied_sphere_charges`, per spin channel.
+    interstitial_charges : ndarray, shape ``(nspin,)``
+        The same for the interstitial.
+
+    Returns
+    -------
+    dict or None
+        On rank 0: ``radii`` (bohr, per atom), ``labels`` (per atom), ``channels`` (electrons,
+        shape ``(natoms, l_max + 1)``), ``interstitial`` and ``total`` (electrons per cell);
+        ``None`` on the other ranks. Rank 0 prints the table: the electrons of every sphere by
+        :math:`l`, the interstitial with its share of the total, and the total next to
+        ``nelec``.
+
+    Notes
+    -----
+    Electrons per cell,
+
+    .. math::
+
+        N_{al} = \\frac{f}{N_k}\\sum_{\\mathbf k}\\sum_{n\\,\\rm occ} w_{al,n\\mathbf k} ,
+
+    with :math:`f = 2` in a spin-unpolarized run without spin-orbit coupling and :math:`f = 1`
+    otherwise. The occupied states are those of the PAO spectrum: semicore states outside the
+    basis are not in it, and the total then falls short of ``nelec``. The interstitial holds the
+    channels :math:`l > l_{\\max}` inside the spheres as well.
+    """
+    attributes = data_controller.data_attributes
+    channels = np.ascontiguousarray(np.sum(channel_charges, axis=0), dtype=float)
+    interstitial = np.array([np.sum(interstitial_charges)], dtype=float)
+    channels_total = np.zeros_like(channels) if rank == 0 else None
+    interstitial_total = np.zeros_like(interstitial) if rank == 0 else None
+    comm.Reduce(channels, channels_total, op=MPI.SUM)
+    comm.Reduce(interstitial, interstitial_total, op=MPI.SUM)
+    if rank != 0:
+        return None
+    unpolarized = int(attributes['nspin']) == 1 and not bool(attributes.get('dftSO', False))
+    factor = (2.0 if unpolarized else 1.0) / float(attributes['nkpnts'])
+    radii = np.asarray(setup.expansions.radii, dtype=float)
+    n_l = setup.expansions.l_max + 1
+    per_atom = (channels_total * factor).reshape(len(radii), n_l)
+    labels = [label.rsplit('_', 1)[0] for label in sphere_channel_labels(setup.pao_catalog, 0)]
+    void = float(interstitial_total[0] * factor)
+    total = float(per_atom.sum() + void)
+
+    def shown(value: float) -> float:
+        return round(float(value), 3) + 0.0  # no '-0.000'
+
+    letters = ''.join('%8s' % ANGULAR_LETTERS[l] for l in range(n_l))
+    lines = [
+        'Electrons in the atomic spheres (occupied states, E <= E_F):',
+        '  %-12s%9s%s%9s' % ('atom', 'R (bohr)', letters, 'total'),
+    ]
+    for label, radius, row in zip(labels, radii, per_atom):
+        values = ''.join('%8.3f' % shown(value) for value in row)
+        lines.append('  %-12s%9.3f%s%9.3f' % (label, radius, values, shown(row.sum())))
+    share = round(100.0 * void / total, 1) + 0.0 if total > 0.0 else 0.0
+    pad = ' ' * (9 + 8 * n_l)
+    lines.append(
+        '  %-12s%s%9.3f  (%.1f %% of the total)' % ('interstitial', pad, shown(void), share)
+    )
+    nelec = attributes.get('nelec')
+    note = '  (nelec %g)' % float(nelec) if nelec is not None else ''
+    lines.append('  %-12s%s%9.3f%s' % ('total', pad, shown(total), note))
+    print('\n'.join(lines), flush=True)
+    return {
+        'radii': radii,
+        'labels': labels,
+        'channels': per_atom,
+        'interstitial': void,
+        'total': total,
+    }
+
+
 def write_sphere_pdos_files(
     data_controller,
     energy_grid: NDArray[np.float64],
@@ -371,14 +494,17 @@ def write_sphere_pdos(
     delta : float
         Gaussian width (eV) without adaptive smearing.
     radii : dict, optional
-        ``{species: radius}`` in bohr; default half the nearest-neighbour distance.
+        ``{species: radius}`` in bohr; the species not given split their bonds where the
+        free-atom densities cross
+        (:func:`~PAOFLOW.hamiltonian.sphere_angular_momentum.default_sphere_radii`).
     l_max : int, optional
         Largest angular momentum (0 to 7).
 
     Returns
     -------
     None
-        :func:`write_sphere_pdos_files`.
+        :func:`write_sphere_pdos_files`; rank 0 prints the electrons in every sphere by
+        :math:`l` and in the interstitial (:func:`report_sphere_charges`).
 
     Notes
     -----
@@ -412,6 +538,8 @@ def write_sphere_pdos(
     nspin = attributes['nspin']
     channel_sums = np.zeros((nspin, len(labels), ne))
     interstitial_sums = np.zeros((nspin, ne))
+    charge_sums = np.zeros((nspin, len(labels)))
+    interstitial_charges = np.zeros(nspin)
     kblock = max(1, int(_BLOCK_BYTES // (8.0 * bnd * ne)))
     for ispin in range(nspin):
         energies = np.real(arrays['E_k'][:, :bnd, ispin])
@@ -432,6 +560,10 @@ def write_sphere_pdos(
             )
             channel_sums[ispin] += np.einsum('kcn,kne->ce', weights, kernel)
             interstitial_sums[ispin] += np.einsum('kn,kne->e', 1.0 - weights.sum(axis=1), kernel)
+            channels, interstitial = occupied_sphere_charges(weights, energies[block])
+            charge_sums[ispin] += channels
+            interstitial_charges[ispin] += interstitial
     write_sphere_pdos_files(
         data_controller, energy_grid, channel_sums, interstitial_sums, labels, adaptive
     )
+    report_sphere_charges(data_controller, setup, charge_sums, interstitial_charges)

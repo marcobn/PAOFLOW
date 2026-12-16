@@ -220,7 +220,8 @@ the API, so a driver generated without them is unchanged.
   - `sphere` writes `dos(..., pdos_method='sphere', radii=SPHERE_RADII)`: the charge of every state inside an
     atomic sphere, by atom and l, and the interstitial, which add up to the DOS.
   - `both` adds a second call, `dos(do_dos=False, ..., pdos_method='sphere')`, to the atomic one.
-  - `SPHERE_RADII = None` gives every species half its nearest-neighbour distance.
+  - `SPHERE_RADII = None` gives the touching spheres that split every bond where the free-atom
+    densities cross (half the bond between equal atoms).
 - **Orbital operator** (`orbital_operator`: atomic, sphere; asked with `orbital_Hall` or an orbital observable of
   the linear response).
   - `sphere` writes `orbital_operator(method='sphere', radii=SPHERE_RADII)` after `adaptive_smearing`, before the

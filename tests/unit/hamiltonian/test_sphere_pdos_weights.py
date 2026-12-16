@@ -4,7 +4,8 @@ Gaussian orbitals in large cells and the ONCV Si orbitals. The weights of the am
 checked against the projector matrices built from the Bloch sums of the expansions, the total
 against the overlap inside the spheres of the sphere operator, the vectors of PAOFLOW's basis
 against :func:`~PAOFLOW.hamiltonian.position_dipoles.to_paoflow_orbital_basis` (scalar, ad-hoc
-and fully relativistic), and the PAW charge blocks against the radial integrals.
+and fully relativistic), the PAW charge blocks against the radial integrals, and the electrons
+in the spheres against direct sums over the occupied states.
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ from PAOFLOW.hamiltonian.sphere_angular_momentum import (
     sphere_radii,
 )
 from PAOFLOW.spectrum.sphere_pdos import (
+    OCCUPIED_TOLERANCE,
+    occupied_sphere_charges,
+    report_sphere_charges,
     sphere_channel_labels,
     sphere_weights_kspace,
     table_basis_vectors,
@@ -218,3 +222,33 @@ def test_silicon_pseudo_orbitals(si_data_controller):  # noqa: F811 (fixture)
     assert plus.min() > -1e-12
     assert plus.sum(axis=0).max() < 1.0
     assert plus.sum(axis=0).min() > 0.1
+
+
+def test_electrons_in_the_spheres(capsys):
+    """Occupied states up to the tolerance, two electrons per band without spin-orbit coupling."""
+    catalog = _catalog(
+        [_species('A', SHELLS_A), _species('B', SHELLS_B)], np.array([np.zeros(3), TAU_B])
+    )
+    rng = np.random.default_rng(11)
+    weights = rng.uniform(0.0, 0.2, size=(2, 4, 3))  # 2 k-points, 2 atoms x (s, p), 3 bands
+    energies = np.array(
+        [[-1.0, 0.5 * OCCUPIED_TOLERANCE, 0.5], [-2.0, -0.1, 2.0 * OCCUPIED_TOLERANCE]]
+    )
+    occupied = weights[:, :, :2]  # the first two bands at both k-points
+    channels, interstitial = occupied_sphere_charges(weights, energies)
+    np.testing.assert_allclose(channels, occupied.sum(axis=(0, 2)))
+    assert interstitial == pytest.approx(4.0 - occupied.sum())
+    setup = SimpleNamespace(
+        pao_catalog=catalog, expansions=SimpleNamespace(radii=np.array([1.6, 1.4]), l_max=1)
+    )
+    for spin_orbit, electrons_per_band in ((False, 2.0), (True, 1.0)):
+        attributes = dict(nkpnts=2, nspin=1, dftSO=spin_orbit, nelec=2.0 * electrons_per_band)
+        controller = SimpleNamespace(data_attributes=attributes)
+        result = report_sphere_charges(controller, setup, channels[None], np.array([interstitial]))
+        factor = electrons_per_band / 2.0
+        np.testing.assert_allclose(result['channels'], factor * channels.reshape(2, 2))
+        assert result['interstitial'] == pytest.approx(factor * interstitial)
+        assert result['total'] == pytest.approx(attributes['nelec'])
+        assert result['labels'] == ['A1', 'B1']
+    printed = capsys.readouterr().out
+    assert 'interstitial' in printed and '(nelec 4)' in printed and '(nelec 2)' in printed

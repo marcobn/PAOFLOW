@@ -76,6 +76,9 @@ from .two_center_blocks import qe_order
 
 #: The orbital operators of :meth:`PAOFLOW.PAOFLOW.orbital_operator`.
 ORBITAL_OPERATOR_METHODS = ('atomic', 'sphere')
+#: Central part of a bond (fractions of its length from the first atom) where the boundary of two
+#: default spheres may lie (:func:`bond_split`).
+SPHERE_SPLIT_RANGE = (0.25, 0.75)
 #: Largest angular momentum of the one-centre expansions (the harmonics of the tables stop at 7).
 SPHERE_L_MAX = LMAX_REAL_YLM
 #: Gauss-Legendre nodes on :math:`[0, R_a]`.
@@ -121,8 +124,81 @@ class SphereExpansions:
     nawf: int
 
 
-def default_sphere_radii(pao_catalog: PAOCatalog, a_cart: NDArray[np.float64]) -> dict:
-    r"""Half the nearest-neighbour distance of every species.
+def atomic_densities(data_controller) -> dict:
+    r"""Spherical valence densities of the free pseudo-atoms of a run.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        PAOFLOW data with the species of the run
+        (:func:`~PAOFLOW.inputs.pseudopotentials.load_pseudopotentials`).
+
+    Returns
+    -------
+    dict
+        ``{species: (r, n)}``: the radial mesh (bohr) and :math:`n(r)` (bohr\ :sup:`-3`) from
+        ``atrho`` :math:`= 4\pi r^2 n(r)` (UPF ``PP_RHOATOM``, POTCAR atomic density); ``None``
+        for a species that carries none.
+    """
+    from ..inputs.pseudopotentials import load_pseudopotentials
+
+    out: dict = {}
+    for name, pseudo in load_pseudopotentials(data_controller).items():
+        atrho, mesh = getattr(pseudo, 'atrho', None), getattr(pseudo, 'r', None)
+        if atrho is None or mesh is None:
+            out[name] = None
+            continue
+        size = min(len(atrho), len(mesh))
+        r, density = np.asarray(mesh[:size], float), np.asarray(atrho[:size], float)
+        keep = r > 1.0e-8
+        out[name] = (r[keep], density[keep] / (4.0 * np.pi * r[keep] ** 2))
+    return out
+
+
+def bond_split(
+    density_a: tuple[NDArray[np.float64], NDArray[np.float64]] | None,
+    density_b: tuple[NDArray[np.float64], NDArray[np.float64]] | None,
+    distance: float,
+) -> float:
+    r"""Distance from atom :math:`a` of the point of a bond where the free-atom densities meet.
+
+    Parameters
+    ----------
+    density_a, density_b : tuple of ndarray or None
+        ``(r, n)`` of :func:`atomic_densities` for the two atoms.
+    distance : float
+        Length of the bond (bohr).
+
+    Returns
+    -------
+    float
+        The crossing of :math:`n_a(x)` and :math:`n_b(d - x)` closest to the middle of the bond,
+        within :data:`SPHERE_SPLIT_RANGE`; the end of that range on the side of the weaker density
+        when they do not cross there; half the bond when a density is missing or both are the same.
+    """
+    half = 0.5 * distance
+    if density_a is None or density_b is None:
+        return half
+    (ra, na), (rb, nb) = density_a, density_b
+    if ra.shape == rb.shape and np.array_equal(ra, rb) and np.array_equal(na, nb):
+        return half
+    low, high = SPHERE_SPLIT_RANGE
+    x = np.linspace(low * distance, high * distance, 2001)
+    difference = np.interp(x, ra, na, right=0.0) - np.interp(distance - x, rb, nb, right=0.0)
+    if not np.any(difference):
+        return half
+    changes = np.where(difference[:-1] * difference[1:] < 0.0)[0]
+    if changes.size:
+        left, right = difference[changes], difference[changes + 1]
+        crossings = x[changes] - left * (x[changes + 1] - x[changes]) / (right - left)
+        return float(crossings[np.argmin(np.abs(crossings - half))])
+    return float((high if difference.mean() > 0.0 else low) * distance)
+
+
+def default_sphere_radii(
+    pao_catalog: PAOCatalog, a_cart: NDArray[np.float64], densities: dict | None = None
+) -> dict:
+    r"""Default sphere radius of every species: touching spheres split by the free-atom densities.
 
     Parameters
     ----------
@@ -130,21 +206,91 @@ def default_sphere_radii(pao_catalog: PAOCatalog, a_cart: NDArray[np.float64]) -
         The sites (labels and positions, bohr).
     a_cart : ndarray, shape ``(3, 3)``
         Lattice vectors (rows, bohr).
+    densities : dict, optional
+        ``{label: (r, n)}`` of :func:`atomic_densities`. Without it, or for a species without a
+        density, every bond is split in the middle.
 
     Returns
     -------
     dict
-        ``{label: radius}`` (bohr): half the shortest distance from an atom of the species to
-        any other atom or periodic image. Two spheres then never overlap,
-        :math:`R_a + R_b \le d_{ab}`.
+        ``{label: radius}`` (bohr). Two spheres never overlap, :math:`R_a + R_b \le d_{ab}`.
+
+    Notes
+    -----
+    Every bond :math:`ab` short enough for the spheres to meet is split at :math:`s_{ab}`, the
+    point where the valence densities of the free pseudo-atoms are equal
+    (:func:`bond_split`), and
+
+    .. math::
+
+        R_a = \min_b s_{ab}, \qquad R_a + R_b \le s_{ab} + (d_{ab} - s_{ab}) = d_{ab} .
+
+    Atoms of one species (or of species with the same density) meet in the middle, so a crystal
+    of one element keeps half its nearest-neighbour distance. In a compound the larger atom gets
+    the larger sphere: in MoS2 (Mo-S 4.561 bohr) Mo 2.308 and S 2.252 bohr
+    (``validation/sphere_radii_MoS2_2026-12-16``). The densities are the pseudo-densities of the
+    data set; they equal the all-electron ones outside the core radii, where the crossing is.
     """
     taus = np.array([site.tau for site in pao_catalog.sites], dtype=float).reshape(-1, 3)
-    distances = _neighbour_distances(taus, a_cart)
+    labels = [site.label for site in pao_catalog.sites]
+    nearest = _neighbour_distances(taus, a_cart)
+    if densities is None:
+        radius = 0.5 * nearest
+    else:
+        # every R_a stays below 0.75 d_min(a), so only the bonds shorter than d_min(a) + d_min(b)
+        # can bring two spheres into contact
+        radius = np.full(len(taus), np.inf)
+        splits: dict = {}
+        for a, b, distance in _neighbour_pairs(taus, a_cart, 2.0 * float(nearest.max()) + 1e-6):
+            if distance > nearest[a] + nearest[b] + 1.0e-6:
+                continue
+            key = (labels[a], labels[b], round(distance, 8))
+            if key not in splits:
+                splits[key] = bond_split(
+                    densities.get(labels[a]), densities.get(labels[b]), distance
+                )
+            radius[a] = min(radius[a], splits[key])
     radii: dict = {}
-    for index, site in enumerate(pao_catalog.sites):
-        half = 0.5 * float(distances[index])
-        radii[site.label] = min(radii.get(site.label, half), half)
+    for index, label in enumerate(labels):
+        radii[label] = min(radii.get(label, float(radius[index])), float(radius[index]))
     return radii
+
+
+def _neighbour_pairs(
+    taus: NDArray[np.float64], a_cart: NDArray[np.float64], cutoff: float
+) -> list[tuple[int, int, float]]:
+    """Every ordered pair of a site and another site or image closer than ``cutoff``.
+
+    Parameters
+    ----------
+    taus : ndarray, shape ``(natoms, 3)``
+        Positions (bohr).
+    a_cart : ndarray, shape ``(3, 3)``
+        Lattice vectors (rows, bohr).
+    cutoff : float
+        Largest distance (bohr), excluded.
+
+    Returns
+    -------
+    list of tuple
+        ``(a, b, distance)``, one entry per image of ``b``.
+    """
+    n1, n2, n3 = _lattice_search_bounds(a_cart, cutoff)
+    images = np.array(
+        [
+            (i, j, k)
+            for i in range(-n1, n1 + 1)
+            for j in range(-n2, n2 + 1)
+            for k in range(-n3, n3 + 1)
+        ]
+    )
+    shifts = images @ a_cart
+    pairs = []
+    for a, tau in enumerate(taus):
+        d = np.linalg.norm(taus[None, :, :] + shifts[:, None, :] - tau, axis=-1)
+        for image, b in zip(*np.where((d > 1.0e-8) & (d < cutoff))):
+            pairs.append((a, int(b), float(d[image, b])))
+    return pairs
 
 
 def _neighbour_distances(taus: NDArray[np.float64], a_cart: NDArray[np.float64]) -> NDArray:
@@ -169,7 +315,10 @@ def _neighbour_distances(taus: NDArray[np.float64], a_cart: NDArray[np.float64])
 
 
 def sphere_radii(
-    pao_catalog: PAOCatalog, a_cart: NDArray[np.float64], radii: dict | None = None
+    pao_catalog: PAOCatalog,
+    a_cart: NDArray[np.float64],
+    radii: dict | None = None,
+    densities: dict | None = None,
 ) -> NDArray[np.float64]:
     r"""Radius of the sphere of every atom, checked against overlap.
 
@@ -180,6 +329,8 @@ def sphere_radii(
         Lattice vectors (rows, bohr).
     radii : dict, optional
         ``{label: radius}`` in bohr; the species not given take :func:`default_sphere_radii`.
+    densities : dict, optional
+        Free-atom densities of the default radii (:func:`atomic_densities`).
 
     Returns
     -------
@@ -196,7 +347,7 @@ def sphere_radii(
     unknown = sorted(set(given) - labels)
     if unknown:
         raise ValueError(f'radii: {unknown} not among the species {sorted(labels)}')
-    resolved = default_sphere_radii(pao_catalog, a_cart)
+    resolved = default_sphere_radii(pao_catalog, a_cart, densities)
     resolved.update({label: float(value) for label, value in given.items()})
     out = np.array([resolved[site.label] for site in pao_catalog.sites], dtype=float)
     if np.any(out <= 0.0):
@@ -835,7 +986,9 @@ def build_sphere_operator_setup(
     data_controller : DataController
         PAOFLOW data after ``projections`` (PAO basis, species, ``a_vectors``, ``alat``).
     radii : dict, optional
-        ``{label: radius}`` (bohr); default :func:`default_sphere_radii`.
+        ``{label: radius}`` (bohr); the species not given take :func:`default_sphere_radii`, the
+        bonds split where the densities of the free pseudo-atoms (:func:`atomic_densities`) are
+        equal.
     l_max, n_r : int, optional
         :func:`build_sphere_expansions`.
     q_max, n_q, pao_tol : optional
@@ -853,7 +1006,7 @@ def build_sphere_operator_setup(
     pao_catalog = arrays.get('_NL_pao_catalog') or load_pao_orbitals(data_controller)
     arrays['_NL_pao_catalog'] = pao_catalog
     a_cart = np.asarray(arrays['a_vectors'], dtype=float) * float(attributes['alat'])
-    radius_of_atom = sphere_radii(pao_catalog, a_cart, radii)
+    radius_of_atom = sphere_radii(pao_catalog, a_cart, radii, atomic_densities(data_controller))
     augmentation = build_sphere_augmentation(
         data_controller,
         pao_catalog,

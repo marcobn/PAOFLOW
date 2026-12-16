@@ -5,8 +5,8 @@ The two-centre overlap of the Si fixture is not positive definite (its unbound 3
 spheres are replaced in both pipelines by a synthetic partition: the Löwdin weights summed over
 the orbitals of each atom and ``l``, times a periodic function of k on the second atom. The
 kernel is tested in ``tests/unit/hamiltonian/test_sphere_pdos_weights.py``. Here: the k-points
-and eigenvectors each pipeline passes, the band range, the smearing, the normalization and the
-files.
+and eigenvectors each pipeline passes, the band range, the smearing, the normalization, the
+files and the electrons printed in the spheres.
 """
 
 from __future__ import annotations
@@ -45,9 +45,10 @@ def _fake_setup(data_controller, *, radii=None, l_max=4, caller=''):
     from PAOFLOW.hamiltonian.nonlocal_velocity import load_pao_orbitals
 
     catalog = load_pao_orbitals(data_controller)
+    radii = np.full(len(catalog.sites), 2.2)
     return SimpleNamespace(
         pao_catalog=catalog,
-        expansions=SimpleNamespace(l_max=l_max, nawf=catalog.total_nlm),
+        expansions=SimpleNamespace(l_max=l_max, nawf=catalog.total_nlm, radii=radii),
     )
 
 
@@ -74,12 +75,25 @@ def _driver(outdir, sparse):
 
 
 @pytest.fixture(scope='module')
-def runs(tmp_path_factory):
+def charges():
+    """What ``report_sphere_charges`` returns in each sphere PDOS of :func:`runs`."""
+    return []
+
+
+@pytest.fixture(scope='module')
+def runs(tmp_path_factory, charges):
     import PAOFLOW.hamiltonian.sphere_angular_momentum as operator_module
     import PAOFLOW.spectrum.sphere_pdos as module
 
+    report = module.report_sphere_charges
+
+    def record(*args, **kwargs):
+        charges.append(report(*args, **kwargs))
+        return charges[-1]
+
     mp = pytest.MonkeyPatch()
     mp.setattr(module, 'sphere_weights_on_grid', _synthetic_weights)
+    mp.setattr(module, 'report_sphere_charges', record)
     mp.setattr(operator_module, 'build_sphere_operator_setup', _fake_setup)
     mp.chdir(DATA)
     out = tmp_path_factory.mktemp('si_sphere_pdos')
@@ -192,3 +206,18 @@ def test_unknown_method_raises(runs):
     for p in (dense, sparse):
         with pytest.raises(ValueError, match='pdos_method must be one of'):
             p.dos(pdos_method='mulliken')
+
+
+def test_sphere_charges_dense_and_sparse(runs, charges):
+    """The electrons printed by both pipelines agree; with the interstitial they make ``nelec``."""
+    dense, _, _ = runs
+    assert len(charges) == 2  # the dense and the sparse sphere PDOS
+    nelec = float(dense.data_controller.data_attributes['nelec'])
+    for result in charges:
+        assert result['labels'] == ['Si1', 'Si2']
+        assert result['channels'].shape == (2, L_MAX + 1)
+        np.testing.assert_allclose(result['radii'], 2.2)
+        assert result['total'] == pytest.approx(nelec, abs=1e-6)
+        assert result['total'] == pytest.approx(result['channels'].sum() + result['interstitial'])
+    np.testing.assert_allclose(charges[1]['channels'], charges[0]['channels'], atol=1e-6)
+    assert charges[1]['interstitial'] == pytest.approx(charges[0]['interstitial'], abs=1e-6)

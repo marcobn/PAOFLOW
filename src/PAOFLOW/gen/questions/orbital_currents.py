@@ -178,8 +178,9 @@ def pdos_method_question(when: Callable[[Answers, Context], bool], section: str)
         label='PDOS partition',
         help='atomic: the Löwdin orbitals of the basis (<atom>_<orbital>_pdos files), which move '
         'with the basis. sphere: the charge of every state inside an atomic sphere, by atom and '
-        'l, and the interstitial (<atom>_<l>_sphere_pdos files; radii: half the nearest-neighbour '
-        'distance), which add up to the DOS. both: the two sets.',
+        'l, and the interstitial (<atom>_<l>_sphere_pdos files; the bonds split where the '
+        'free-atom densities cross), which add up to the DOS; the run prints the electrons in '
+        'every sphere and in the interstitial. both: the two sets.',
         doc=PAO + 'dos:pdos_method',
         section=section,
         level='advanced',
@@ -385,7 +386,7 @@ def constant_lines(cfg: dict) -> list[str]:
     if uses_sphere(cfg):
         lines += [
             '# Atomic spheres of the sphere PDOS and orbital operator: {species: radius} in bohr;',
-            '# None gives every species half its nearest-neighbour distance (no overlap).',
+            '# None splits every bond where the free-atom densities cross (touching spheres).',
             'SPHERE_RADII = None',
         ]
     if cfg.get('filtered_states') == 'window':

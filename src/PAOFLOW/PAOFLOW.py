@@ -3049,8 +3049,10 @@ class PAOFLOW:
         method : {'atomic', 'sphere'}, optional
             The operator of the orbital currents.
         radii : dict, optional
-            ``method='sphere'``: ``{species: radius}`` in bohr; the species not given take half
-            their nearest-neighbour distance. The spheres must not overlap.
+            ``method='sphere'``: ``{species: radius}`` in bohr. The species not given take the
+            touching spheres that split every bond where the densities of the free atoms (UPF or
+            POTCAR) cross: half the bond between equal atoms, more of it on the side of the
+            larger atom. The spheres must not overlap.
         l_max : int, optional
             ``method='sphere'``: largest angular momentum of the one-centre expansions of the
             orbitals of the neighbours (at most 7; the error falls by about 5 per unit of
@@ -3801,8 +3803,10 @@ class PAOFLOW:
             (``pdosdk`` in the names with adaptive widths). It does not depend on the basis; the
             atomic weights do, with diffuse shells (Notes).
         radii : dict, optional
-            ``{species: radius}`` in bohr for ``pdos_method='sphere'``; the species not given take
-            half the distance to the nearest neighbour, so that the spheres do not overlap.
+            ``{species: radius}`` in bohr for ``pdos_method='sphere'``. The species not given
+            take the touching spheres that split every bond where the densities of the free atoms
+            cross (as ``orbital_operator``); the spheres do not overlap. Rank 0 prints the
+            electrons of the occupied states in every sphere, by ``l``, and in the interstitial.
         l_max : int, optional
             Largest ``l`` of the sphere PDOS (0 to 7).
 
