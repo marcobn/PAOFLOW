@@ -12,6 +12,32 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 
 
+def dos_energy_grid(attributes: dict, emin: float, emax: float, ne: int) -> np.ndarray:
+    """Energy grid of the DOS and the PDOS: ``ne`` points from ``emin`` to ``emax``, clipped at the shift.
+
+    Parameters
+    ----------
+    attributes : dict
+        ``shift``, the energy of the non-projectable states (eV; ``np.inf`` for a model, absent or
+        ``None`` for no shift).
+    emin, emax : float
+        Requested range (eV).
+    ne : int
+        Number of points.
+
+    Returns
+    -------
+    np.ndarray, shape ``(ne,)``
+        ``np.linspace(emin, min(shift, emax), ne)``: no physical states lie above the shift. The
+        DOS, the atomic and sphere PDOS (dense and sparse) and :meth:`~PAOFLOW.PAOFLOW.PAOFLOW.doping`
+        share it, so that their files and arrays are on one grid. Until 16 Dec 2026 the DOS with
+        adaptive widths was not clipped.
+    """
+    shift = attributes.get('shift', None)
+    top = float(emax) if shift is None else min(float(shift), float(emax))
+    return np.linspace(emin, top, ne)
+
+
 def do_dos(
     data_controller: DataController, emin: float, emax: float, ne: int, delta: float
 ) -> None:
@@ -62,10 +88,9 @@ def do_dos(
     arry, attr = data_controller.data_dicts()
     bnd = attr['bnd']
     netot = attr['nkpnts'] * bnd
-    emax = np.amin(np.array([attr['shift'], emax]))
     arry['dos'] = np.empty((ne,), dtype=float)
     # DOS calculation with gaussian smearing
-    ene = np.linspace(emin, emax, ne)
+    ene = dos_energy_grid(attr, emin, emax, ne)
 
     if rank == 0 and attr['verbose']:
         print('Writing DoS Files')
@@ -136,11 +161,13 @@ def do_dos_adaptive(data_controller: DataController, emin: float, emax: float, n
         Required arrays: ``E_k`` (shape ``(nkpnts, nawf, nspin)``),
         ``deltakp`` (per-k adaptive smearing widths).
         Required attributes: ``bnd``, ``nkpnts``, ``nspin``, ``smearing``
-        (``'gauss'`` or ``'m-p'``), ``verbose``.
+        (``'gauss'`` or ``'m-p'``), ``verbose``, ``shift``.
     emin : float
         Lower energy bound (eV).
     emax : float
-        Upper energy bound (eV).
+        Upper energy bound; clipped to ``min(shift, emax)`` (eV), :func:`dos_energy_grid`. Until
+        16 Dec 2026 it was not clipped, so the DOS and the PDOS files of one call had different
+        grids when ``emax`` was above the shift.
     ne : int
         Number of energy grid points.
 
@@ -170,7 +197,7 @@ def do_dos_adaptive(data_controller: DataController, emin: float, emax: float, n
     arry, attr = data_controller.data_dicts()
 
     # DOS calculation with adaptive smearing
-    ene = np.linspace(emin, emax, ne)
+    ene = dos_energy_grid(attr, emin, emax, ne)
     arry['dosdk'] = np.empty((ne,), dtype=float)
 
     bnd = attr['bnd']

@@ -5171,7 +5171,10 @@ class PAOFLOW:
             (``smearing=None``).
         emin, emax : float, optional
             Energy window of the DOS (eV, relative to the PAOFLOW zero). It must hold every
-            valence band, or ``core_electrons`` must count the electrons below it.
+            valence band, or ``core_electrons`` must count the electrons below it. ``emax`` is
+            clipped at the shift, as in :meth:`dos`; until 16 Dec 2026 the μ solve read a DOS
+            on the clipped grid against the unclipped energies when ``emax`` was above the shift
+            without adaptive smearing.
         ne : int, optional
             Number of energies; the spacing must resolve ``delta`` (below ``delta / 3``).
         doping_conc : float, optional
@@ -5199,7 +5202,7 @@ class PAOFLOW:
         was the last channel with weight two (GitHub issue #210).
         """
         from .boltzmann.do_doping import do_doping
-        from .spectrum.do_dos import do_dos, do_dos_adaptive
+        from .spectrum.do_dos import do_dos, do_dos_adaptive, dos_energy_grid
 
         arrays, attr = self.data_controller.data_dicts()
 
@@ -5213,7 +5216,8 @@ class PAOFLOW:
         if 'core_electrons' not in attr:
             attr['core_electrons'] = core_electrons
 
-        ene = np.linspace(emin, emax, ne)
+        # the grid of do_dos / do_dos_adaptive (clipped at the shift), on which do_doping reads the DOS
+        ene = dos_energy_grid(attr, emin, emax, ne)
         temps = np.linspace(tmin, tmax, nt)
         if attr['smearing'] == None:
             do_dos(self.data_controller, emin, emax, ne, delta)

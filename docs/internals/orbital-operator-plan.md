@@ -224,7 +224,7 @@ no $(n_{\rm awf}, n_{\rm awf})$ projector per channel is built.
   `interstitial_sphere_pdos[dk]_<spin>.dat` ($1 - \sum_{al} w$: outside the spheres and $l > l_{\max}$
   inside), `sphere_pdos[dk]_sum_<spin>.dat`. Catalogue terms `sphere_pdos` and `sphere_pdos_sum`.
 - States: the `bnd` bands of the total DOS, so channels plus interstitial give `dos[dk]_<spin>.dat` on the
-  same grid. Like the atomic PDOS, `emax` is clipped at the shift; the adaptive DOS is not.
+  same grid (`dos_energy_grid`: `emax` clipped at the shift for the DOS and every PDOS, dense and sparse).
 - Sparse: `SpherePdosAccumulator` streams the weights of the window states per k-point;
   $S(\mathbf k)^{-1/2}$ is the dense per-k scratch, within `dense_n_max`. The numerically zero widths take
   the grid spacing (`resolvable_widths`), as in the dense PDOS.

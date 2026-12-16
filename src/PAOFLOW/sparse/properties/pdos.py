@@ -41,21 +41,31 @@ class PdosAccumulator:
     """
 
     def __init__(self, data_controller: DataController, emin: float, emax: float, ne: int) -> None:
+        from ...spectrum.do_dos import dos_energy_grid
+
         arrays, attr = data_controller.data_dicts()
-        emax = min(attr['shift'], emax)
-        self.ene = np.linspace(emin, emax, ne)
+        self.ene = dos_energy_grid(attr, emin, emax, ne)
         self.smearing = attr['smearing']
         self.nawf = attr['nawf']
         self.nspin = attr['nspin']
         self.partial = np.zeros((self.nspin, self.nawf, ne), dtype=float)
 
     def on_k(self, kp: KPoint) -> None:
-        """Add ``|V_mn|^2 @ G(ene - E_n)^T`` for the window states ``E[:bnd]``."""
+        """Add ``|V_mn|^2 @ G(ene - E_n)^T`` for the window states ``E[:bnd]``.
+
+        The numerically zero widths take the grid spacing
+        (:func:`~PAOFLOW.spectrum.do_dos.resolvable_widths`), as in the dense PDOS and DOS; until
+        16 Dec 2026 they gave spikes of height :math:`\\sim 1/\\delta` (130 times the dense PDOS at
+        Γ of the Si fixture).
+        """
+        from ...spectrum.do_dos import resolvable_widths
         from ...utils.smearing import gaussian, metpax
 
         nev = kp.bnd
         func = gaussian if self.smearing == 'gauss' else metpax
-        G = func(self.ene[:, None], kp.E[None, :nev], kp.delta[None, :])
+        spacing = self.ene[1] - self.ene[0] if self.ene.size > 1 else 0.0
+        widths = resolvable_widths(np.asarray(kp.delta), spacing)
+        G = func(self.ene[:, None], kp.E[None, :nev], widths[None, :])
         self.partial[kp.ispin] += np.abs(kp.V[:, :nev]) ** 2 @ G.T
 
     def finalize(self, data_controller: DataController) -> None:
@@ -128,12 +138,13 @@ class SpherePdosAccumulator:
         l_max: int,
     ) -> None:
         from ...hamiltonian.sphere_angular_momentum import build_sphere_operator_setup
+        from ...spectrum.do_dos import dos_energy_grid
         from ...spectrum.sphere_pdos import sphere_channel_labels
 
         self.engine = engine
         data_controller = engine.data_controller
         arrays, attr = data_controller.data_dicts()
-        self.ene = np.linspace(emin, min(attr['shift'], emax), ne)
+        self.ene = dos_energy_grid(attr, emin, emax, ne)
         self.smearing = attr['smearing']
         self.setup = build_sphere_operator_setup(
             data_controller, radii=radii, l_max=l_max, caller="dos(pdos_method='sphere')"

@@ -318,8 +318,8 @@ def write_sphere_pdos_files(
         Writes, per spin channel ``s``: ``<label>_sphere_pdos_<s>.dat`` for every atom and
         ``l``; ``interstitial_sphere_pdos_<s>.dat``; ``sphere_pdos_sum_<s>.dat``, the sum over
         the atoms and ``l`` (``pdosdk`` for adaptive widths). Energy (eV) and states/eV per cell;
-        the channels and the interstitial add up to ``dos_<s>.dat`` when the two share the energy
-        grid (``emax`` below the shift: the DOS with adaptive widths is not clipped there).
+        the channels and the interstitial add up to ``dos_<s>.dat`` (the grid of
+        :func:`~PAOFLOW.spectrum.do_dos.dos_energy_grid`).
     """
     quantity = 'pdosdk' if adaptive else 'pdos'
     nk_total = float(data_controller.data_attributes['nkpnts'])
@@ -392,7 +392,7 @@ def write_sphere_pdos(
     and the interstitial file takes :math:`1 - \sum_{al} w_{al,n\mathbf k}`.
     """
     from ..hamiltonian.sphere_angular_momentum import build_sphere_operator_setup, local_kgrid
-    from .do_dos import resolvable_widths
+    from .do_dos import dos_energy_grid, resolvable_widths
 
     arrays, attributes = data_controller.data_dicts()
     setup = build_sphere_operator_setup(
@@ -400,7 +400,7 @@ def write_sphere_pdos(
     )
     labels = sphere_channel_labels(setup.pao_catalog, l_max)
     adaptive = attributes.get('smearing') is not None and 'deltakp' in arrays
-    energy_grid = np.linspace(emin, min(attributes['shift'], emax), ne)
+    energy_grid = dos_energy_grid(attributes, emin, emax, ne)
     spacing = energy_grid[1] - energy_grid[0] if ne > 1 else 0.0
     bnd = attributes['bnd']
     kgrid = local_kgrid(data_controller)

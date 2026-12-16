@@ -88,6 +88,7 @@ def runs(tmp_path_factory):
     dense.dos(do_dos=False, emin=-6.0, emax=4.0, ne=201)  # the atomic PDOS
     sparse = _driver(str(out / 'sparse'), True)
     sparse.dos(**DOS_ARGS)
+    sparse.dos(do_dos=False, emin=-6.0, emax=4.0, ne=201)  # the atomic PDOS
     yield dense, sparse, out
     mp.undo()
 
@@ -154,6 +155,36 @@ def test_dense_and_sparse(runs):
         np.testing.assert_allclose(a[:, 0], b[:, 0])
         scale = max(np.abs(a[:, 1]).max(), 1e-3)
         assert np.abs(a[:, 1] - b[:, 1]).max() < PARITY_TOLERANCE * scale, name
+
+
+def _shell_sums(folder):
+    """The atomic PDOS summed over m within every shell of every atom (``Si1_3p``, ...)."""
+    sums = {}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith('_pdosdk_0.dat') or 'sphere' in name or name.startswith('pdosdk'):
+            continue
+        atom, orbital = name.split('_')[:2]
+        key = '%s_%s' % (atom, orbital[:2])
+        sums[key] = sums.get(key, 0.0) + np.loadtxt(folder / name)[:, 1]
+    return sums
+
+
+def test_atomic_pdos_dense_and_sparse(runs):
+    """The sparse atomic PDOS takes the zero widths of Gamma as the dense one (resolvable_widths).
+
+    Compared per shell: inside the degenerate groups of Gamma the split among m depends on the
+    eigensolver's basis, in the dense and in the sparse pipeline alike (p_x, p_y, p_z of the dense
+    run differ by 37% at the valence top). Measured after the fix: 9e-8 of the largest value; before
+    it the sparse files had spikes up to 130 times the dense values.
+    """
+    _, _, out = runs
+    dense, sparse = _shell_sums(out / 'dense'), _shell_sums(out / 'sparse')
+    assert sorted(dense) == sorted(sparse) and len(dense) == 6
+    for key in dense:
+        scale = max(np.abs(dense[key]).max(), 1e-3)
+        assert np.abs(dense[key] - sparse[key]).max() < PARITY_TOLERANCE * scale, key
+    a, b = _load(out / 'dense', 'pdosdk_sum_0.dat'), _load(out / 'sparse', 'pdosdk_sum_0.dat')
+    assert np.abs(a[:, 1] - b[:, 1]).max() < PARITY_TOLERANCE * a[:, 1].max()
 
 
 def test_unknown_method_raises(runs):

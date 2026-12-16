@@ -79,12 +79,26 @@ def test_fused_outputs_equal_unfused(runs):
     assert 'pdosdk_sum_0.dat' in names and 'dosdk_0.dat' in names
     assert 'hall_trace_gauss_0.dat' in names
     assert names == sorted(f for f in os.listdir(fdir) if f.endswith('.dat'))
+    shells = {}
     for name in names:
         a = np.loadtxt(os.path.join(fdir, name))
         b = np.loadtxt(os.path.join(pdir, name))
+        if '_pdosdk_' in name and not name.startswith('pdosdk'):
+            # One orbital: inside the degenerate groups of Gamma (zero adaptive widths, floored to
+            # the grid spacing as in the dense PDOS since 16 Dec 2026) the split among m follows
+            # the eigensolver's basis, which differs between the passes. Measured 7e-5 of the
+            # largest value per orbital, 3e-10 per shell (16 Dec 2026).
+            assert np.abs(a - b).max() < 1e-3 * np.abs(b).max(), name
+            atom, orbital = name.split('_')[:2]
+            pair = shells.setdefault('%s_%s' % (atom, orbital[:2]), [0.0, 0.0])
+            pair[0], pair[1] = pair[0] + a, pair[1] + b
+            continue
         # the passes solve different numbers of states with the same dense
         # kernel, so they agree to round-off, printed to 6 digits
         assert np.allclose(a, b, rtol=1e-5, atol=1e-12 * np.abs(b).max()), name
+    assert len(shells) == 6
+    for shell, (a, b) in shells.items():
+        assert np.allclose(a, b, rtol=1e-5, atol=1e-12 * np.abs(b).max()), shell
 
 
 def test_context_holds_only_what_the_set_up_wrote(runs):
