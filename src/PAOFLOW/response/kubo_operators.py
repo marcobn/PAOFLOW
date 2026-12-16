@@ -972,6 +972,41 @@ def position_curvature(
     return correction if nb is None else correction[:nb]
 
 
+def base_operator_at(
+    data_controller: 'DataController', observable: str, ik: int
+) -> Sequence[Any] | None:
+    """The angular-momentum operator of ``observable`` at one local k-point.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads ``Sj`` / ``Lj`` and, after ``orbital_operator(method='sphere')``, the sphere
+        operator of the local k-points
+        (:func:`~PAOFLOW.hamiltonian.sphere_angular_momentum.orbital_operator_geometry`).
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    ik : int
+        Local k-point.
+
+    Returns
+    -------
+    sequence of 3 matrices or None
+        ``arrays['Sj']`` / ``arrays['Lj']`` (k-independent), the ``(3, n, n)`` sphere operator
+        at ``ik`` for the orbital observables of a run with ``method='sphere'``, or ``None`` for
+        an observable without one (or an operator not built).
+    """
+    arry = data_controller.data_arrays
+    attr = getattr(data_controller, 'data_attributes', {})
+    base = OBSERVABLES[observable].base
+    if base is None:
+        return None
+    if base == 'Lj' and attr.get('orbital_operator') == 'sphere':
+        from ..hamiltonian.sphere_angular_momentum import orbital_operator_geometry
+
+        return orbital_operator_geometry(data_controller)[ik]
+    return arry.get(base)
+
+
 def band_pair(
     data_controller: 'DataController',
     observable: str,
@@ -989,7 +1024,8 @@ def band_pair(
     Parameters
     ----------
     data_controller : DataController
-        Reads ``dHksp``, ``v_k``, ``degen``, ``Sj`` / ``Lj`` and, with ``window_top``, ``E_k``.
+        Reads ``dHksp``, ``v_k``, ``degen``, the operator of :func:`base_operator_at` and, with
+        ``window_top``, ``E_k``.
     observable : str
         Key of :data:`OBSERVABLES`.
     indices : tuple of int
@@ -1014,7 +1050,7 @@ def band_pair(
     """
     arry = data_controller.data_arrays
     if base_operator is None:
-        base_operator = arry.get(OBSERVABLES[observable].base)
+        base_operator = base_operator_at(data_controller, observable, ik)
     inside = None
     if window_top is not None:
         inside = states_in_window(arry['E_k'][ik, :, ispin], window_top)
@@ -1135,7 +1171,7 @@ def band_matrices(
         arry['v_k'][ik, :, :, ispin],
         arry['degen'][ispin][ik],
         arry['E_k'][ik, :, ispin],
-        arry.get(OBSERVABLES[observable].base),
+        base_operator_at(data_controller, observable, ik),
         projector,
         operator,
         states_in_window(arry['E_k'][ik, :, ispin], window_top),

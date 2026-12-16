@@ -113,6 +113,9 @@ class _BerryHall(MeshProperty):
         attr = self.data_controller.data_attributes
         E = kp.E[None]
         widths = kp.delta_all[None]
+        operator = self.operator
+        if self.operator_key == 'Lj' and self.engine.orbital_sphere_active():
+            operator = self.engine.orbital_operator_at(kp)
         for component in self._om:
             observable, indices = self._observable(component)
             # window of the filtered states: the static term (Berry curvature) and the AC term
@@ -126,7 +129,7 @@ class _BerryHall(MeshProperty):
                 kp.dhk,
                 kp.V,
                 kp.degen,
-                self.operator,
+                operator,
                 self.P,
                 inside_window=inside,
             )
@@ -140,7 +143,7 @@ class _BerryHall(MeshProperty):
                 E, widths, Om_n[None], self.ene, attr['smearing']
             )[0]
             if self.do_ac:
-                if (self.P is not None and self.operator is not None) or (
+                if (self.P is not None and operator is not None) or (
                     inside_ac is not None and inside is None
                 ):
                     # the AC route takes the unprojected current, and the window of its term
@@ -150,7 +153,7 @@ class _BerryHall(MeshProperty):
                         kp.dhk,
                         kp.V,
                         kp.degen,
-                        self.operator,
+                        operator,
                         inside_window=inside_ac,
                     )
                 fn = occupations(E, widths, attr)

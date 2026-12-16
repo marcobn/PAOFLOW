@@ -108,8 +108,11 @@ class _Kubo(MeshProperty):
         return nb if ptop is None else min(nb, int(np.searchsorted(kp.E, ptop)))
 
     def _band_matrices(self, kp: KPoint, indices: tuple[int, ...], nb: int):
-        from ...response.kubo_operators import band_matrices_k, states_in_window
+        from ...response.kubo_operators import OBSERVABLES, band_matrices_k, states_in_window
 
+        base = self.base
+        if OBSERVABLES[self.observable].base == 'Lj' and self.engine.orbital_sphere_active():
+            base = self.engine.orbital_operator_at(kp)
         response, field = band_matrices_k(
             self.observable,
             indices,
@@ -117,7 +120,7 @@ class _Kubo(MeshProperty):
             kp.V,
             kp.degen,
             kp.E,
-            self.base,
+            base,
             self.projector,
             self.operator,
             states_in_window(kp.E, self._window_top()),

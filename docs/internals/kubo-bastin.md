@@ -128,6 +128,8 @@ Terms of `kubo_response(terms=...)`:
   spin observables need a spinor basis.
 - The scalar orbital operator (real harmonics of the shells) is built by `orbital_operator` since
   14 Nov 2026, so the orbital Hall and orbital Edelstein responses run without spin–orbit.
+- `orbital_operator(method='sphere')` replaces $L$ of `orbital_current` and `orbital_density` with the
+  angular momentum inside atomic spheres, k-dependent ([sphere orbital operator](orbital-operator-plan.md)).
 
 **Velocity sign.** PAOFLOW's `dHksp` is $-\partial H/\partial k$ for DFT runs and models alike. The
 cause is the $e^{-ik\cdot R}$ convention of `HRs` together with the $+iR$ of `do_gradient`.

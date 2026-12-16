@@ -1285,7 +1285,7 @@ class SparseEngine:
         inside=None,
         nb: int | None = None,
     ):
-        """Correction of the derivative form of the dipoles at one k-point of a mesh pass.
+        r"""Correction of the derivative form of the dipoles at one k-point of a mesh pass.
 
         The sparse side of :func:`~PAOFLOW.response.kubo_operators.position_curvature`:
         ``d(k)`` is the one the pass built for the velocity (``kp.position_dipoles``), the curl
@@ -1335,6 +1335,65 @@ class SparseEngine:
             inside,
         )
         return correction if nb is None else correction[:nb]
+
+    def orbital_sphere_active(self) -> bool:
+        """Whether the orbital currents take the sphere operator (``orbital_operator(method='sphere')``)."""
+        return self.data_controller.data_attributes.get('orbital_operator') == 'sphere'
+
+    def orbital_operator_at(self, kp) -> np.ndarray:
+        """The sphere orbital operator ``(3, nawf, nawf)`` at one k-point of a mesh pass.
+
+        The sparse side of
+        :func:`~PAOFLOW.hamiltonian.sphere_angular_momentum.orbital_operator_geometry`: built
+        once per k-point from the tables of ``orbital_operator(method='sphere')`` and kept on
+        ``kp``. Dense per-k scratch, within ``dense_n_max``.
+
+        Parameters
+        ----------
+        kp : KPoint
+            The k-point of the pass.
+
+        Returns
+        -------
+        ndarray, shape ``(3, nawf, nawf)``, complex
+
+        Raises
+        ------
+        RuntimeError
+            No sphere tables, or tables of another cell (built before ``doubling_Hamiltonian``).
+        NotImplementedError
+            ``nawf > dense_n_max``.
+        """
+        from ..hamiltonian.sphere_angular_momentum import sphere_operator_on_grid
+
+        operator = kp.__dict__.get('_orbital_operator')
+        if operator is not None:
+            return operator
+        arrays = self.data_controller.data_arrays
+        setup = arrays.get('_LS_setup')
+        if setup is None:
+            raise RuntimeError(
+                "the sphere orbital operator needs orbital_operator(method='sphere')"
+            )
+        nawf = kp.V.shape[0]
+        if nawf > self.config.dense_n_max:
+            raise NotImplementedError(
+                'sparse orbital_operator(method="sphere"): S(k)^-1/2 L S(k)^-1/2 is a dense '
+                '(nawf, nawf) product per k-point (nawf = %d > dense_n_max = %d)'
+                % (nawf, self.config.dense_n_max)
+            )
+        k = np.asarray(kp.kvec, dtype=float)
+        if not getattr(kp, 'cart', False):
+            k = k @ np.asarray(arrays['b_vectors'], dtype=float)
+        operator = sphere_operator_on_grid(self.data_controller, k[None, :], setup)[0]
+        if operator.shape[-1] != nawf:
+            raise RuntimeError(
+                'sparse orbital operator: %d orbitals, the Hamiltonian %d (call '
+                "orbital_operator(method='sphere') on the cell of the Hamiltonian)"
+                % (operator.shape[-1], nawf)
+            )
+        kp.__dict__['_orbital_operator'] = operator
+        return operator
 
     def adaptive_smearing(
         self,

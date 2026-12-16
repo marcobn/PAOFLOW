@@ -110,8 +110,10 @@ def _paoflow_harmonics_l(l: int) -> np.ndarray:
 def test_on_site_operator_with_the_orbital_signs_is_the_l_of_paoflows_harmonics():
     """The tables' L, times the orbital signs of PAOFLOW's basis, is the L of the calc_ylmg harmonics.
 
-    (For l = 1, 2 the ad-hoc spin-orbit matrices of do_spin_orbit lack the odd-|m| sign, an
-    equivalent convention for L.S; their l = 3 block is a third convention, FINDINGS 6 Dec 2026.)
+    The ad-hoc spin-orbit matrices of do_spin_orbit (and the scalar Lj) are the same for l = 1..3.
+    Until 16 Dec 2026 they lacked the odd-|m| sign for l = 1, 2 (and had a third convention for
+    l = 3): the same L.S spectrum, but the spins rotated by pi about z (GaAs spin texture against
+    the fully relativistic run, validation/orbital_sphere_operator_2026-12-15).
     """
     catalog = _catalog(
         [_species('A', [(0, 0.5), (1, 0.4), (2, 0.6), (3, 0.7), (1, 0.2)])], np.zeros((1, 3))
@@ -125,13 +127,13 @@ def test_on_site_operator_with_the_orbital_signs_is_the_l_of_paoflows_harmonics(
         expected[:, start : start + size, start : start + size] = _paoflow_harmonics_l(l)
         start += size
     np.testing.assert_allclose(tables_l, expected, atol=1e-6)
-    # the ad-hoc spin-orbit p and d matrices are the same up to the odd-|m| signs
-    for l, block in ((1, slice(1, 4)), (2, slice(4, 9))):
-        odd = signs[block] * (-1.0) ** l
+    # the ad-hoc spin-orbit p, d and f matrices are the L of PAOFLOW's harmonics
+    for l, block in ((1, slice(1, 4)), (2, slice(4, 9)), (3, slice(9, 16))):
         np.testing.assert_allclose(
-            np.array(_angular_momentum_matrices(l)),
-            tables_l[:, block, block] * odd[:, None] * odd[None, :],
-            atol=1e-10,
+            np.array(_angular_momentum_matrices(l)), tables_l[:, block, block], atol=1e-6
+        )
+        np.testing.assert_allclose(
+            np.array(_angular_momentum_matrices(l)), expected[:, block, block], atol=1e-6
         )
 
 

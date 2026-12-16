@@ -1,41 +1,40 @@
-# Plan: an orbital angular momentum operator that does not depend on the basis
+# The sphere orbital angular momentum operator
 
-Status: design only (15 Dec 2026). Nothing here is implemented. It follows step 2e of the
-[response engine](response-engine.md), which leaves the orbital current on the Kubo products, and the
-MoS2 studies `validation/ohc_basis_MoS2_2026-12-15`, `validation/ohc_basis_MoS2_NC_2026-12-15` and
-`validation/dipoles_window_MoS2_2026-12-15` (test (e)).
+Status: implemented on 15 Dec 2026 (route B of the plan), as
+`orbital_operator(method='sphere', radii=None, l_max=7)`, in `hamiltonian/sphere_angular_momentum.py`.
+It follows step 2e of the [response engine](response-engine.md), which leaves the orbital current on the
+Kubo products. The validation is in `validation/orbital_sphere_operator_2026-12-15` (REPORT.md).
 
 ## The problem
 
-`orbital_operator` builds `arrays['Lj']`, the on-site $\mathbf L$ of the atomic orbitals, block-diagonal on
-every atom and the same at every k, and assigns it to the Löwdin orbitals $\omega = \varphi S^{-1/2}$. In a
-large basis the diffuse polarization orbitals (Mo $p$, S $d$ in MoS2) take Löwdin weight that the minimal basis
-gives to the neighbouring atom, and the atomic operator counts it with the $m$ of the wrong centre:
+`orbital_operator` builds `arrays['Lj']`, the on-site $\mathbf L$ of the atomic orbitals. It is
+block-diagonal on every atom, the same at every k, and assigned to the Löwdin orbitals
+$\omega = \varphi S^{-1/2}$. In a large basis the diffuse polarization orbitals (Mo $p$, S $d$ in MoS2) take
+Löwdin weight that the minimal basis gives to the neighbouring atom. The atomic operator then counts that
+weight with the $m$ of the wrong centre:
 
 - $\langle L_z\rangle$ of the S $p$ band at K: 0.99 / 0.53 / 0.41 in the NC minimal / standard / extended
-  presets against 0.56 from the DFT states (PAW: 0.985 / 0.515 / 0.386 against 0.438). The PAO states
-  themselves converge to the reference (slopes 1.01–1.03 in the larger presets), so the states are right and
-  the operator is wrong.
-- Between the same states, the atomic $L_z$ of the standard and extended presets differs by 20% within the
-  energy levels and by 41% between them; the sphere operator below, by 2%.
+  presets, against 0.56 from the DFT states (PAW: 0.985 / 0.515 / 0.386 against 0.438). The PAO states
+  converge to the reference, so the states are right and the operator is wrong.
 - Windowed OHC of MoS2 with dipoles, NC, $(\hbar/e)$ S/cm: 481.4 / 567.4 (standard / extended, +17.9%)
-  with the atomic operator, 392.8 / 382.2 (−2.7%) with the sphere operator. The preset dependence of the
-  OHC with dipoles is the operator's, not the velocity's.
+  with the atomic operator. A sphere operator computed from plane waves in the validation scripts
+  (route A, below) gives 392.8 / 382.2 (−2.7%). The preset dependence of the OHC with dipoles comes from
+  the operator, not from the velocity.
 
-## What exists
+Other operators tried before (validation of the basis studies, `validation/ohc_basis_MoS2*`):
 
 | Operator | Where | Verdict in MoS2 |
 |---|---|---|
-| atomic $L$ (`Lj`) | `orbital_operator`, `topology/j_matrix.py` | labels of the wrong centre in large bases |
-| $S^{1/2} L S^{1/2}$ | validation scripts | counts twice the radial shells of equal $l$ on one atom (4D, 5D, 6D are not orthogonal): scale grows with the basis (slopes 1.45 / 1.67 / 1.93) |
-| $\Lambda(\mathbf k)$, the angular momentum of the Löwdin orbitals about their own centres, two-centre | `hamiltonian/orbital_angular_momentum.py` (used by `orbital_magnetization(inter_site=True)`) | 13–21% scatter against the reference; fails through $\partial_{\mathbf k}S^{-1/2}$ when $S$ is nearly singular (full OHC of the extended preset: 25) |
-| sphere weights | `response/orbital_moment.sphere_weights` (`orbital_magnetization(sphere_radius=...)`) | one-centre only: scales each shell's on-site $L$ by its radial weight inside the sphere; the tail of an orbital inside another atom's sphere is not counted, which is the failure above |
-| sphere $L_z$ from plane waves | `validation/ohc_basis_MoS2_NC_2026-12-15/ohc_nc.py` (`SphereLz`), not in the library | the reference: within 2–4% between presets at every level of test (e) |
+| $S^{1/2} L S^{1/2}$ | validation scripts | counts the radial shells of equal $l$ on one atom twice (4D, 5D, 6D are not orthogonal) |
+| $\Lambda(\mathbf k)$, the angular momentum of the Löwdin orbitals about their own centres | `hamiltonian/orbital_angular_momentum.py` (`orbital_magnetization(inter_site=True)`) | 13–21% scatter against the reference; fails through $\partial_{\mathbf k}S^{-1/2}$ when $S$ is nearly singular |
+| sphere weights | `response/orbital_moment.sphere_weights` (`orbital_magnetization(sphere_radius=...)`) | one-centre only: the tail of an orbital inside another atom's sphere is not counted |
 
 ## The operator
 
 For atom $a$ with a sphere of radius $R_a$ about $\boldsymbol\tau_a$, the angular momentum about the atom
-inside its sphere, $\hat L^{(a)} = \theta(R_a - |\mathbf r - \boldsymbol\tau_a|)\,(\mathbf r - \boldsymbol\tau_a)\times\mathbf p$, and in the Löwdin basis
+inside its sphere is
+$\hat L^{(a)} = \theta(R_a - |\mathbf r - \boldsymbol\tau_a|)\,(\mathbf r - \boldsymbol\tau_a)\times\mathbf p$.
+In the Löwdin basis,
 
 $$
 L^{\rm sph}(\mathbf k) = S(\mathbf k)^{-1/2}\,\tilde L(\mathbf k)\,S(\mathbf k)^{-1/2},
@@ -44,156 +43,186 @@ L^{\rm sph}(\mathbf k) = S(\mathbf k)^{-1/2}\,\tilde L(\mathbf k)\,S(\mathbf k)^
   \langle\varphi_{i\mathbf 0}|\hat L^{(a)}|\varphi_{j\mathbf R}\rangle .
 $$
 
-- An operator in real space projected on the PAO space: on the same states it gives the same matrix
-  elements whatever the preset. It does not depend on $\kappa$ (the energy of the filtered states).
-- It is the atom-centred approximation of all-electron codes. The interstitial region carries no
-  angular momentum, so the result depends on the radii (non-overlapping spheres; in MoS2 Mo 2.3,
-  S 2.2 bohr against a 4.56 bohr bond).
-- $\hat L^{(a)}$ commutes with $\theta$ and with the radial part, so within the sphere it is diagonal in
-  the spherical harmonics about $\boldsymbol\tau_a$ ($m$ for $L_z$; ladder operators for $L_x$, $L_y$).
-- It does not commute with the position, so the derivative form of step 2e still does not apply to the
-  orbital current. It changes the operator of the current, not the truncation of the sum.
-- It depends on k, through $S(\mathbf k)$ and the Bloch sums. Today every consumer takes a k-independent
-  `Lj` (below).
+- It is an operator in real space projected on the PAO space: on the same states it gives the same matrix
+  elements whatever the preset. It does not depend on $\kappa$.
+- It is the atom-centred approximation of all-electron codes. The interstitial region carries no angular
+  momentum, so the result depends on the radii (see the validation).
+- Within the sphere, $\hat L^{(a)}$ is diagonal in the spherical harmonics about $\boldsymbol\tau_a$.
+- It does not commute with the position, so the derivative form of step 2e does not apply to the orbital
+  current (`DIPOLE_CURVATURE_OBSERVABLES` holds the charge and spin currents only).
+- It depends on k, through $S(\mathbf k)$ and the Bloch sums. Hermitian, and
+  $L^{\rm sph}(-\mathbf k) = -L^{\rm sph}(\mathbf k)^*$ (time reversal).
 
-## Construction
+## Construction (route B)
 
-**Route A, plane waves** (as `SphereLz`). Expand the Bloch sums of the atomic orbitals in plane waves at
-each k (`calc_atwfc_k` on a G sphere from `gkspace_at`, no wavefunction files needed), project them on
-$j_l(|\mathbf k+\mathbf G|r)Y_{lm}$ about each atom (Gauss–Legendre in $r$ up to $R_a$, `LMAX = 4`,
-32 nodes in the validation), and contract. Validated, simple. Costly: per k and atom about
-$n_r(2l+1)\cdot n_{pw}\cdot n_{awf}$ for each $l$ and spin, with $n_{pw}$ in the thousands; a G sphere per
-k-point; no real-space form, so no bond list for the sparse backend.
-
-**Route B, one-centre expansions in real space** (recommended). For each sphere $a$ and each orbital
-$\varphi_i(\mathbf r - \boldsymbol\tau_i - \mathbf R)$ that reaches it, the expansion about
-$\boldsymbol\tau_a$,
+**One-centre expansions.** For each sphere $a$ and each image $\mathbf R$ of orbital $j$ that reaches it,
+the expansion about $\boldsymbol\tau_a$,
 
 $$
-f^{i\mathbf R}_{a,LM}(r) = \int d\Omega\; Y^*_{LM}(\hat\Omega)\;
-  \varphi_i(\boldsymbol\tau_a + r\hat\Omega - \boldsymbol\tau_i - \mathbf R),
+f^{j\mathbf R}_{a,LM}(r) = \int d\Omega\; Y_{LM}(\hat\Omega)\;
+  \varphi_j(\boldsymbol\tau_a + r\hat\Omega - \boldsymbol\tau_j - \mathbf R),
 \qquad r \le R_a,
 $$
 
-on a radial grid and the angular quadrature of `_two_center` (`_SPHERE_DIRS`, `_SPHERE_WEIGHTS`), or
-analytically through `radial_bessel_transform` and Gaunt coefficients. Then
+with real harmonics, on 32 Gauss–Legendre radial nodes and the sphere quadrature of `_two_center`
+(32 × 65 directions), for $L \le$ `l_max` (default 7, the largest $L$ of `real_spherical_harmonic`).
+An orbital on its own centre is expanded exactly (its own $l$, $m$). Then, per k,
 
 $$
-\langle\varphi_{i\mathbf 0}|\hat L^{(a)}_z|\varphi_{j\mathbf R}\rangle
-  = \sum_{LM} M\int_0^{R_a} r^2 dr\, f^{i\mathbf 0\,*}_{a,LM}(r)\, f^{j\mathbf R}_{a,LM}(r).
+G^a_{j,LM}(\mathbf k; r) = \sum_{\mathbf R} e^{i\mathbf k\cdot\mathbf R} f^{j\mathbf R}_{a,LM}(r),
+\qquad
+\tilde L_{ij}(\mathbf k) = \sum_a \sum_{L}\sum_{MM'} \int_0^{R_a} r^2 dr\,
+  G^{a*}_{i,LM}\,\langle Y_{LM}|\mathbf L|Y_{LM'}\rangle\, G^a_{j,LM'} .
 $$
 
-- Real-space tables $\tilde L(\mathbf R)$, k-independent, of the shape of `HRs`; Bloch sums at any k.
-  The on-site case ($\boldsymbol\tau_i = \boldsymbol\tau_a$, $\mathbf R = 0$) reduces to the
-  `sphere_weights` factor times the atomic $L$; the off-centre expansions are what route A computes and
-  the one-centre weights miss.
-- Pairs: every (orbital, sphere) within $r_{\rm cut} + R_a$, the same neighbour search as
-  `enumerate_pao_pairs` (cut at `pao_tol`). The cost is that of the position tables.
-- `LMAX` of the off-centre expansions is a convergence parameter (route A used 4); the test below fixes
-  it against route A.
-- Spinors (`dftSO`): the spatial tables in $|lm\sigma\rangle$, then `to_paoflow_orbital_basis`, as the
-  position tables; $\hat L$ acts on the orbital part only.
+- Storage: the expansions $f$ per (sphere, site, image) (`SphereExpansions`), not tables
+  $\tilde L(\mathbf R)$ of image pairs. The Bloch sum runs on $f$, and the contraction is one block per $L$.
+- Pruning: an image enters if its centre lies within the orbital cutoff (radial table below `pao_tol`,
+  1e-3) plus $R_a$, and its radial amplitude in $[D - R_a, D + R_a]$ reaches 1e-4 of the maximum
+  (`SPHERE_REACH_TOL`). MoS2 NC: 32–74 images per sphere (radii 1.8–2.3 bohr). An unbound shell (the 3D of the
+  `Si.pbe-tm-new-gipaw` UPF of `tests/data`, cut at 37 bohr) gives 1611 images and an overlap from the
+  tables that is not positive definite. The operator raises then.
+- Convergence in `l_max`, off-centre block against a direct quadrature of
+  $\langle\varphi_i|\theta L|\varphi_j\rangle$ (two-site model of the unit test): relative error 9.7e-3
+  ($l_{\max}$ 2), 4.0e-3 (3), 1.2e-3 (4), 2.75e-4 (5), 4.9e-5 (6), 7.2e-6 (7). In MoS2, $l_{\max}$ 4 and 7
+  give OHC values within 0.1%.
 
-**$S(\mathbf k)^{-1/2}$** must be the metric of the projections, so that $L^{\rm sph}$ and $H$ share the
-Löwdin basis. The position dipoles already build $S(\mathbf k)$ from two-centre tables
-(`assemble_position_kspace`); the open point of the basis study (tables cut at 10 bohr in the projections,
-not in the tables) applies here too.
+**The metric.** $S(\mathbf k)$ comes from the two-centre tables of the position dipoles
+(`build_position_tables(include_dipole=False)`), so that $L^{\rm sph}$ and $H$ share the Löwdin basis.
+It is the same $S$ to the accuracy of the tables. Route A used the plane-wave $S$; the band matrices of the
+two routes differ by 0.8% (MoS2, all presets).
 
 **PAW.** The metric of the projections is $1 + \sum|\tilde p\rangle q\langle\tilde p|$
-(`projection/augmentation.py`). The all-electron operator inside the PAW sphere adds the one-centre term
+(`projection/augmentation.py`). The operator adds the one-centre term
 
 $$
-\sum_{a,\,bc}\langle\varphi_i|\tilde p_b\rangle\,
-  \big(\langle\phi^{\rm AE}_b|\hat L^{(a)}|\phi^{\rm AE}_c\rangle
-     - \langle\tilde\phi_b|\hat L^{(a)}|\tilde\phi_c\rangle\big)\,
-  \langle\tilde p_c|\varphi_j\rangle ,
+\Delta\tilde L(\mathbf k) = \sum_a B^{a\dagger}(\mathbf k)\, \Delta L^a\, B^a(\mathbf k),
+\qquad
+\Delta L^a_{bc} = \delta_{l_b l_c}\, L^{(l_b)} \int_0^{\min(R_a, r_{\rm PAW})}
+  \big(u^{\rm AE}_b u^{\rm AE}_c - \tilde u_b \tilde u_c\big)\, dr ,
 $$
 
-diagonal in $l$ and $m$ (the partial waves are $\phi_{nl}(r)Y_{lm}$), with radial integrals up to
-$\min(R_a, r_{\rm PAW})$; the projections $\langle\tilde p|\varphi\rangle$ are those of the augmented
-metric. This is the reference of the PAW study (one-centre expansion with all-electron partial waves,
-Mo 1.80 bohr). Ultrasoft data have no all-electron partial waves: raise, or the pseudo part with a
-warning (decision 3).
+with $B = \langle\tilde p|\varphi\rangle$ of `build_projector_augmentation`, in QE's projector order. The
+augmented overlap $B^\dagger q B$ is added to $S$. Ultrasoft data without all-electron partial waves raise
+`NotImplementedError`, and so does a fully relativistic PAW run (the spinor $q$ of the projections has no
+matching partial-wave term yet).
 
-## Consumers
+**Spinors.** The tables are spatial, in real harmonics without PAOFLOW's signs.
+`to_paoflow_orbital_basis` applies the signs and the $(j, m_j)$ rotation of a spin–orbit basis, or the
+doubling of `adhoc_SO`. $\hat L$ acts on the orbital part.
 
-`Lj` is read as a k-independent `(3, nawf, nawf)` array by:
-
-| Consumer | Use | With $L^{\rm sph}$ |
-|---|---|---|
-| `orbital_Hall`, `kubo_response(observable='orbital_current')`, `berry_curvature(orbital_Hall=True)` (`do_Hall.py`, `kubo_operators.py` `'Lj'`, `topology/do_berry_curvature.py`; sparse `hall.py`) | the current $\tfrac12\{L_z, v\}$ | phase 1 |
-| `rashba_edelstein` (orbital), `orbital_texture` (dense and sparse) | expectation values | phase 2 |
-| `orbital_moment`, `orbital_magnetization('aca')`, `orbit_spin_splitting` | the atom-centred moment | stay atomic: the 'aca' column is defined by the atomic $L$; `inter_site=True` has its own $\Lambda$ |
-| `magnetic_field(orbital=True)`, `self_consistent_spin` | Zeeman term $\mu_B\mathbf L\cdot\mathbf B$ in $H(\mathbf R)$ | stay atomic: a k-dependent term enters $H$ through its own $\mathbf R$ tables, a separate change |
-
-The provider (`band_pair_k`, `windowed_term`) takes the operator of the term as a `(n, n)` matrix at
-each k already; the change is where it comes from: `arrays['Lj'][c]` today, the k-point slice of
-$L^{\rm sph}$ with the new method.
-
-## Interface (proposal)
+## Interface
 
 ```python
-paoflow.orbital_operator()                                       # atomic, unchanged default
-paoflow.orbital_operator(method='sphere', radii={'Mo': 2.3, 'S': 2.2})
-paoflow.orbital_Hall(...)                                        # uses the operator built above
+paoflow.orbital_operator()                                          # atomic, unchanged default
+paoflow.orbital_operator(method='sphere')                           # radii: half the nearest-neighbour distance
+paoflow.orbital_operator(method='sphere', radii={'Mo': 2.3, 'S': 2.2}, l_max=7)
+paoflow.orbital_Hall(...)                                           # uses the operator built above
 ```
 
-- `method='atomic' | 'sphere'`, stored in `attr['orbital_operator']`. `radii` in bohr per species; the
-  default (decision 2) from the nearest-neighbour distances, non-overlapping. `l_max` keyword with the
-  default fixed by the convergence test.
-- Storage: the real-space tables $\tilde L(\mathbf R)$ (`arrays['Lj_R']`, reused by every later route);
-  $L^{\rm sph}$ at the local k-points built on first use and cached like `position_dipole_geometry`
-  (`arrays['orbital_operator_k']`, the memory of `dHksp`), dropped when the Hamiltonian or the grid
-  changes. `arrays['Lj']` keeps the atomic operator for the consumers that stay atomic.
-- No new output file; the argument enters the record through the recorded call (fair-records: no
-  catalogue entry). If the tables are written for reuse, they need a catalogue term.
+- `method='atomic' | 'sphere'`, stored in `attr['orbital_operator']`. `arrays['Lj']` always keeps the
+  atomic operator, for the consumers that stay atomic.
+- `radii` in bohr per species. The default is half the shortest distance from an atom of the species to
+  any other atom (spheres never overlap). Unknown labels, non-positive radii and overlapping spheres raise
+  `ValueError`.
+- The setup (tables, expansions, PAW term) goes in `arrays['_LS_setup']`. The operator at the local
+  k-points is built on first use and cached in `arrays['orbital_operator_k']`, with the grid it was built
+  on (`orbital_operator_geometry`). A new grid rebuilds it. A basis that differs from `v_k` (a doubled
+  cell) raises: call `orbital_operator(method='sphere')` on the cell of the Hamiltonian.
+- No new output file. The arguments enter the record through the recorded call.
 
-## Sparse role
+**Consumers.**
 
-The tables are a bond list like the sparse Hamiltonian; $\tilde L(\mathbf k)$ per k-point from it. The
-Löwdin product $S^{-1/2}\tilde L S^{-1/2}$ is dense per k, so `method='sphere'` runs while
-`nawf <= dense_n_max`, as the position dipoles; above it, it raises with the reason (no silent fallback to
-the atomic operator). `SparseEngine.orbital_operator(method=...)`; the sparse `hall.py`, `texture.py` and
-`rashba_edelstein.py` take the operator of the `KPoint` (`kp.orbital_operator`, built in the mesh pass
-like `kp.position_dipoles`).
+| Consumer | With `method='sphere'` |
+|---|---|
+| `orbital_Hall`, `kubo_response` / `kubo_optical_response` (`orbital_current`, `orbital_density`), AC orbital Hall | the sphere operator, through `kubo_operators.base_operator_at` (used by `band_pair` and `band_matrices`) |
+| `orbital_texture`, `rashba_edelstein(orbital=True)`, `berry_curvature(orbital_Hall=True)`, sparse texture / Edelstein / path | raise `NotImplementedError` (`require_atomic_orbital_operator`) |
+| `orbital_moment`, `orbital_magnetization`, `magnetic_field`, `orbit_spin_splitting`, `self_consistent_spin` | keep the atomic `Lj` by definition (the 'aca' column; the Zeeman term in $H(\mathbf R)$) |
+
+**Sparse role.** `SparseEngine.orbital_operator_at(kp)` builds the operator of one `KPoint` from the same
+setup and caches it on the k-point. The Löwdin product is dense per k, so it raises above
+`dense_n_max`, as the position dipoles; there is no fallback to the atomic operator. The sparse Hall and
+Kubo properties take it for the orbital observables.
 
 ## Tests
 
-- Route B against route A on a NC fixture at a few k-points (the Si save of `tests/data`), all three
-  components, to the quadrature tolerance; the `LMAX` convergence.
-- $R_a \to$ large, one isolated atom: $L^{\rm sph} \to$ the atomic $L$; one orbital far from every other
-  sphere: its on-site block equals `sphere_weights` times the atomic $L$.
-- Hermiticity; $[L^{\rm sph}_z, H] = 0$ on a model with an axial symmetry; time reversal flips it.
-- The k-dependence: dense against sparse at the same k-points.
-- PAW: the one-centre term reproduces $\langle L_z\rangle$ of the PAW study for one band (data in
-  `tests/data` only if small; otherwise an integration test).
+`tests/unit/hamiltonian/test_sphere_angular_momentum.py`:
+
+- off-centre block against a direct quadrature (the $l_{\max}$ convergence above);
+- on-site block equal to the radial weight times the atomic matrix; a large sphere around an isolated
+  atom gives the atomic operator (1e-6);
+- Hermitian, odd under time reversal, $0 \le \Theta \le S$ for the in-sphere overlap $\Theta$ (it can
+  exceed 1);
+- the angular blocks, the radii (default, overlap, labels), the partial-wave integrals, the vectorized
+  harmonics;
+- the ONCV Si UPF of `PSEUDOS/library` through the Si fixture of the position dipoles.
+
+`tests/unit/sparse/test_sparse_sphere_orbital_operator.py`: dense against sparse on the Si fixture, with a
+synthetic k-dependent operator in place of the tables (that fixture's tables are not positive definite,
+above). It checks the per-k operator (1e-12), the orbital curvature per k (1e-8), the intrinsic orbital
+current and `orbital_Hall` (5e-3, the per-band adaptive widths of degenerate groups), the raising
+consumers, and the return to the atomic operator.
 
 ## Validation
 
-- MoS2 NC and PAW, three presets, κ_auto: band $\langle L_z\rangle$ against the DFT references of the
-  basis studies; the windowed OHC with and without dipoles (target: the 2–4% spread of the sphere
-  operator of test (e)).
-- Radii: MoS2 and Pt at ±10% of the chosen radii, and the touching-sphere limit.
-- Pt (fcc, the SHC/OHC benchmark) and Fe: OHC with both operators; cost per k-point against the position
-  dipoles.
+`validation/orbital_sphere_operator_2026-12-15`, $(\hbar/e)$ S/cm.
 
-## Decisions for the developer
+**MoS2 NC, κ_auto, 15 × 15, windowed OHC at midgap** (margin 0.3 eV), plain / dipole velocity.
 
-1. Route B (real-space one-centre expansions; recommended: bond list, sparse, any k) or route A (plane
-   waves; validated, simpler, no sparse form).
-2. Default radii: from the nearest-neighbour distances (non-overlapping, split by covalent radii), or
-   always given by the user.
-3. Ultrasoft data: raise, or the pseudo part with a warning.
-4. Phase 1 consumers: the orbital current only (`orbital_Hall`, `kubo_response`), or also the textures
-   and the Edelstein response.
-5. Whether `method='sphere'` becomes the default of `orbital_Hall` once validated.
+| Preset | route A sphere | route B, route-A radii | route B, default radii (2.28) | atomic |
+|---|---|---|---|---|
+| minimal | 242.8 / 268.8 | 242.9 / 267.1 | 235.5 / 264.4 | 184.5 / 257.4 |
+| standard | 323.4 / 392.8 | 323.0 / 391.3 | 311.7 / 388.6 | 362.5 / 481.4 |
+| extended | 305.5 / 382.2 | 306.7 / 383.1 | 301.5 / 380.6 | 353.4 / 567.4 |
 
-## Action sequence (if approved)
+- The library `orbital_Hall` with `filtered_states='window'` equals the windowed formula of the
+  validation to 1e-8.
+- Standard → extended with dipoles: −2.1% (route B) against +17.9% (atomic).
+- Radii: 0.9 / 0.8 of the default lower the standard OHC to 288.2 / 251.9 (plain) and 365.0 / 329.5
+  (dipoles). The interstitial region carries no angular momentum, so the radii are part of the definition.
+- Cost: setup 4–8 s, the operator on 225 k-points 0.4–1.9 s (8 ranks).
 
-1. `hamiltonian/orbital_sphere_tables.py`: the one-centre expansions, $\tilde L(\mathbf R)$, the PAW term;
-   tests against route A.
-2. `orbital_operator(method=, radii=, l_max=)`; the cache at the local k-points.
-3. Provider and routes of phase 1 (dense); the sparse side with `kp.orbital_operator`.
-4. Validation (MoS2 NC/PAW, radii, Pt, Fe) with its `REPORT.md`.
-5. Docs: this page becomes the as-done page; [magnetic fields](magnetic-fields.md) and
-   [Kubo–Bastin](kubo-bastin.md) cross-references.
+**bcc Fe** (NC FR, standard preset, 32³), intrinsic $\sigma^z_{xy}$ at $E_F$ (`kubo_response`, every
+band), plain / dipole velocity: atomic 4873 / 4372; sphere ($R$ = 2.35 bohr) 7055 / 4484, 0.9 R
+6771 / 4481, 0.8 R 6390 / 4458. With dipoles the two operators agree within 2.6% and the radius changes
+the result by 0.6%. Cost: setup 4–5 s, the operator on 32 768 k-points 21.5 s (8 ranks), against 12 s
+for the dipole gradient.
+
+**GaAs, PAW and NC** (scalar-relativistic, standard presets of each data set, 16³, default radii
+2.31 bohr), $\sigma^z_{xy}$ at midgap, windowed `orbital_Hall` / every band (`kubo_response`):
+
+| Data | atomic | sphere | sphere without the PAW term of $L$ |
+|---|---|---|---|
+| PAW | −116 / −747 | −519 / −405 | −558 / −206 |
+| NC | −513 / −1049 | −330 / +539 | |
+
+- The PAW term runs on real data: Hermitian, odd under time reversal. Without it the occupied band
+  matrices change by 78% (mostly the Ga 3d semicore, inside $r_{\rm PAW}$) and the windowed OHC by 7%.
+- NC and PAW disagree with both operators. The two data sets differ in pseudopotentials, semicore states
+  and basis (36 / 31 orbitals), so the pair does not validate the PAW term. It has no reference yet: the
+  MoS2 PAW data, which have one, are fully relativistic.
+- The every-band sums include the filtered states at $\kappa$ and depend on the basis; use the window.
+
+## Decisions
+
+1. Route B (real-space one-centre expansions), not the plane waves of route A.
+2. Default radii: half the nearest-neighbour distance per species; `radii=` overrides.
+3. Ultrasoft without all-electron partial waves: raise. Fully relativistic PAW: raise.
+4. Phase 1 consumers: the orbital currents and densities of `orbital_Hall`, `kubo_response` and
+   `kubo_optical_response`, dense and sparse. Textures and the orbital Edelstein response raise (phase 2).
+5. The default stays `method='atomic'`.
+
+## Open points
+
+- Phase 2: `orbital_texture`, `rashba_edelstein(orbital=True)` and the sparse path/texture properties.
+- Fully relativistic PAW (the spinor partial-wave term), and a PAW reference (one band of a
+  scalar-relativistic PAW data set against the all-electron one-centre expansion of the DFT states).
+- Fixed on 16 Dec 2026: the sign of $L_x$, $L_y$ in scalar and ad-hoc spin-orbit runs. The on-site blocks of
+  the sphere operator had the opposite sign of `Lj` for $L_x$ and $L_y$ there (the same for $L_z$), while they
+  agree with $L = J - S$ of a fully relativistic run in all three components (MoS2). The sphere operator
+  applies the measured orbital signs of PAOFLOW's basis, $(-1)^{|m| \bmod 2}$ within a shell
+  (`pao_orbital_signs`, `calc_ylmg`); `build_L_from_orb` and the ad-hoc spin–orbit kernels did not. They now
+  share `do_spin_orbit._angular_momentum_matrices`, which applies the signs (magnetic-fields note, item 2;
+  GaAs spin texture against the fully relativistic run: correlation −0.997 before, +0.997 after).
+- Radii: the result depends on them in MoS2 (−6% to −10% for −10%) much more than in Fe. A choice tied
+  to the charge density (touching spheres, or Bader-like radii) would make the operator less arbitrary.

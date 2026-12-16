@@ -377,7 +377,8 @@ Per-k dense scratch within `dense_n_max`, as the dipole term; no k-indexed dense
 Not part of 2e: an orbital operator that does not depend on the basis. In MoS2 the atomic $L_z$ of
 `orbital_operator` differs by 20–41% between presets on the same states and causes the preset dependence of
 the windowed OHC with dipoles (+18%), while the sphere $L_z$ of the validation agrees within 2–4% at every
-level (test (e) of the same report). Plan: [basis-independent $L_z$](orbital-operator-plan.md).
+level (test (e) of the same report). Implemented as `orbital_operator(method='sphere')`:
+[sphere orbital operator](orbital-operator-plan.md).
 
 ## Step 3: deprecations (planned)
 

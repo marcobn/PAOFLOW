@@ -2105,7 +2105,7 @@ class PAOFLOW:
                 'the orbital angular momentum of this basis is unknown (a model?): pass '
                 'orbital=False, or orbital_angular_momentum=(Lx, Ly, Lz)'
             )
-        self.orbital_operator(adhoc_SO=attr.get('adhoc_SO', False))
+        self._atomic_orbital_operator(adhoc_SO=attr.get('adhoc_SO', False))
         if 'Lj' not in arry:
             raise ValueError('orbital_operator did not build Lj for this basis')
 
@@ -3020,15 +3020,93 @@ class PAOFLOW:
                 raise e
 
     @sparse_shared
-    def orbital_operator(self, adhoc_SO=False):
-        """
-        Calculate the Orbital Angular Momentum Operator 'Lj' (L = J - S with spin-orbit from
-        the DFT run, or the l-blocks of the ad-hoc spin-orbit basis).
+    def orbital_operator(
+        self,
+        adhoc_SO: bool = False,
+        method: str = 'atomic',
+        radii: dict | None = None,
+        l_max: int = 7,
+    ) -> None:
+        r"""Orbital angular momentum operator of the orbital currents.
 
-        In a sparse run it must be called at the base cell (before
-        'doubling_Hamiltonian', which then doubles 'Lj'), and 'Lj' is stored as
-        three CSR matrices.
+        ``method='atomic'`` (default) is the on-site :math:`\mathbf L` of the atomic orbitals,
+        assigned to the Löwdin orbitals: ``arrays['Lj']`` (:math:`L = J - S` with spin-orbit from
+        the DFT run, the :math:`l`-blocks of the ad-hoc spin-orbit basis, or the real harmonics of
+        a scalar basis). ``method='sphere'`` is the angular momentum about every atom inside a
+        sphere, projected on the PAO space, which does not depend on the basis
+        (:mod:`~PAOFLOW.hamiltonian.sphere_angular_momentum`): it depends on k and is used by
+        the orbital currents and densities of ``orbital_Hall``, ``kubo_response`` and
+        ``kubo_optical_response``. ``arrays['Lj']`` stays the atomic operator, the one of
+        ``orbital_moment``, ``orbital_magnetization``, ``magnetic_field`` and
+        ``orbit_spin_splitting``, which are defined by it; ``orbital_texture``,
+        ``rashba_edelstein(orbital=True)`` and ``berry_curvature(orbital_Hall=True)`` raise with
+        the sphere operator.
+
+        Parameters
+        ----------
+        adhoc_SO : bool, optional
+            The ad-hoc spin-orbit basis.
+        method : {'atomic', 'sphere'}, optional
+            The operator of the orbital currents.
+        radii : dict, optional
+            ``method='sphere'``: ``{species: radius}`` in bohr; the species not given take half
+            their nearest-neighbour distance. The spheres must not overlap.
+        l_max : int, optional
+            ``method='sphere'``: largest angular momentum of the one-centre expansions of the
+            orbitals of the neighbours (at most 7; the error falls by about 5 per unit of
+            ``l_max``).
+
+        Raises
+        ------
+        ValueError
+            An unknown ``method``, overlapping spheres or a radius that is not positive.
+        NotImplementedError
+            ``method='sphere'`` with ultrasoft data (no all-electron partial waves) or with
+            PAW and spin-orbit coupling.
+
+        Notes
+        -----
+        In a sparse run it must be called at the base cell (before ``doubling_Hamiltonian``,
+        which then doubles ``Lj``); ``Lj`` is stored as three CSR matrices, and the sphere
+        operator is built per k-point while the orbital basis fits ``dense_n_max``.
+
+        .. math::
+
+            L^{\rm sph}(\mathbf k) = S(\mathbf k)^{-1/2}\Big[\sum_{\mathbf R}
+                e^{i\mathbf k\cdot\mathbf R}\langle\varphi_{\mathbf 0}|\sum_{a}
+                \theta_a\,(\mathbf r - \boldsymbol\tau_a)\times\mathbf p\,
+                |\varphi_{\mathbf R}\rangle\Big] S(\mathbf k)^{-1/2}
         """
+        from .hamiltonian.sphere_angular_momentum import (
+            ORBITAL_OPERATOR_METHODS,
+            build_sphere_operator_setup,
+            drop_orbital_operator_geometry,
+        )
+
+        arrays, attr = self.data_controller.data_dicts()
+        if method not in ORBITAL_OPERATOR_METHODS:
+            raise ValueError(
+                f'orbital_operator: method must be one of {ORBITAL_OPERATOR_METHODS}, got {method!r}'
+            )
+        self._atomic_orbital_operator(adhoc_SO)
+        drop_orbital_operator_geometry(arrays)
+        arrays.pop('_LS_setup', None)
+        attr['orbital_operator'] = method
+        if method == 'sphere':
+            setup = build_sphere_operator_setup(self.data_controller, radii=radii, l_max=l_max)
+            arrays['_LS_setup'] = setup
+            if self.rank == 0 and attr.get('verbose'):
+                shown = {}
+                for site, radius in zip(setup.pao_catalog.sites, setup.expansions.radii):
+                    shown.setdefault(site.label, float(radius))
+                print(
+                    'Orbital operator in the atomic spheres (bohr): '
+                    + ', '.join(f'{label} {radius:.3f}' for label, radius in shown.items())
+                    + f'; l_max {l_max}'
+                )
+
+    def _atomic_orbital_operator(self, adhoc_SO: bool = False) -> None:
+        """Build ``arrays['Lj']``, the on-site angular momentum of the atomic orbitals."""
         from .topology.j_matrix import build_L_from_orb, build_orb_list_and_indices, j_matrix
 
         arrays, attr = self.data_controller.data_dicts()
@@ -4227,6 +4305,9 @@ class PAOFLOW:
                     raise e
 
         if orbital_Hall == True:
+            from .hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+            require_atomic_orbital_operator(attr, 'berry_curvature(orbital_Hall=True)')
             attr['curvature'] = 'Orbital'
             if 'Lj' not in arrays:
                 self.orbital_operator(adhoc_SO=attr['adhoc_SO'])
@@ -4340,6 +4421,9 @@ class PAOFLOW:
         # changed the Hall bxsf window. Set unconditionally so each call is honoured.)
         attr['fermi_up'] = fermi_up
         attr['fermi_dw'] = fermi_dw
+        from .hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+        require_atomic_orbital_operator(attr, 'orbital_texture')
 
         try:
             if attr['nspin'] == 1:
@@ -4504,6 +4588,10 @@ class PAOFLOW:
 
         if spin == True and 'Sj' not in arrays:
             self.spin_operator(adhoc_SO=attr['adhoc_SO'])
+        if orbital == True:
+            from .hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+            require_atomic_orbital_operator(attr, 'rashba_edelstein(orbital=True)')
         if orbital == True and 'Lj' not in arrays:
             self.orbital_operator(adhoc_SO=attr['adhoc_SO'])
 

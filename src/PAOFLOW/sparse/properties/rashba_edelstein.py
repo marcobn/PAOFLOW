@@ -88,6 +88,10 @@ class RashbaEdelstein(MeshProperty):
                 arrays['ree_tensor'] = np.array(self.ree_tensor)
             self.components = [(int(r[0]), int(r[1])) for r in arrays['ree_tensor']]
             self.operators = {}
+            if 'orbital' in self.kinds:
+                from ...hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+                require_atomic_orbital_operator(attr, 'rashba_edelstein')
             for kind, key in (('spin', 'Sj'), ('orbital', 'Lj')):
                 if kind in self.kinds:
                     self.operators[kind] = engine.require_operator(

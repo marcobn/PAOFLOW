@@ -59,6 +59,10 @@ class BerryCurvature(MeshProperty):
     def prepare(self) -> bool:
         attr = self.data_controller.data_attributes
         self.operators = {}
+        if 'Orbital' in self.kinds:
+            from ...hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+            require_atomic_orbital_operator(attr, self.method)
         for kind, key in (('Spin', 'Sj'), ('Orbital', 'Lj')):
             if kind in self.kinds:
                 self.operators[kind] = self.engine.require_operator(
