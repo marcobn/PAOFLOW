@@ -676,6 +676,302 @@ def band_pair_k(
     return restrict_pairs(pairs[0], pairs[1], inside_window)
 
 
+#: Values of ``gradient_and_momenta(dipole_curvature=...)``: the geometric terms with position
+#: dipoles in the derivative form (the default) or as the Kubo products of the dipole velocity.
+DIPOLE_CURVATURE_FORMS = ('derivative', 'kubo')
+
+#: Observables whose Berry curvature takes the derivative form (step 2e of
+#: ``docs/internals/response-engine.md``): the charge current exactly, the spin current
+#: :math:`\tfrac12\{S_a, v\}` exactly for a conserved spin. The orbital current is not here:
+#: :math:`L` does not commute with the position.
+DIPOLE_CURVATURE_OBSERVABLES = ('charge_current', 'spin_current')
+
+
+def dipole_curvature_applies(
+    attributes: dict, observable: str, dipoles: bool | None = None
+) -> bool:
+    """Whether the Berry curvature of ``observable`` takes the derivative form of the dipoles.
+
+    Parameters
+    ----------
+    attributes : dict
+        ``data_attributes`` of the run: ``dipole_curvature`` (default ``'derivative'``) and,
+        unless ``dipoles`` is given, ``velocity_dipoles``.
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    dipoles : bool, optional
+        Whether the velocity carries the position dipoles; ``None`` reads
+        ``attributes['velocity_dipoles']`` (the dense pipeline). The sparse backend passes its
+        mesh plan.
+
+    Returns
+    -------
+    bool
+        Dipoles in the velocity, ``dipole_curvature == 'derivative'`` and an observable of
+        :data:`DIPOLE_CURVATURE_OBSERVABLES`.
+    """
+    if dipoles is None:
+        dipoles = bool(attributes.get('velocity_dipoles', False))
+    form = attributes.get('dipole_curvature', 'derivative')
+    return bool(dipoles) and form == 'derivative' and observable in DIPOLE_CURVATURE_OBSERVABLES
+
+
+def orbital_centres(offsets: NDArray[np.float64] | None, n: int) -> NDArray[np.float64]:
+    """Orbital centres of the ``i[H, tau]`` term of the gradient, relative to the first orbital.
+
+    Parameters
+    ----------
+    offsets : ndarray, shape ``(n, n, 3)``, or None
+        ``Dnm``, :math:`\\tau_n - \\tau_m` (bohr): ``arrays['Dnm']`` in the dense pipeline, the
+        copy the sparse engine keeps (``SparseEngine._Dnm``).
+    n : int
+        Size of the basis of ``dHksp``.
+
+    Returns
+    -------
+    ndarray, shape ``(n, 3)``
+        :math:`\\tau_n - \\tau_0` (bohr); zeros without ``Dnm`` (the gradient then carries no
+        centre term either). A constant shift of the centres drops out of the curvature.
+    """
+    if offsets is None:
+        return np.zeros((n, 3))
+    centres = np.asarray(offsets, dtype=float)[:, 0, :]
+    if centres.shape[0] != n:
+        raise ValueError('Dnm (%d orbitals) does not match dHksp (%d)' % (centres.shape[0], n))
+    return centres
+
+
+def position_pair_k(
+    observable: str,
+    indices: tuple[int, ...],
+    eigenvectors: NDArray[np.complex128],
+    centres: NDArray[np.float64],
+    dipoles: NDArray[np.complex128],
+    curl: NDArray[np.complex128],
+    base_operator: Sequence[Any] | None = None,
+    projector: Any | None = None,
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128], NDArray[np.float64]]:
+    """Position matrices of the derivative form of the Berry curvature, one k-point.
+
+    Parameters
+    ----------
+    observable : {'charge_current', 'spin_current'}
+        Key of :data:`DIPOLE_CURVATURE_OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`: ``(current, field)`` or ``(spin, current, field)``.
+    eigenvectors : ndarray, shape ``(n, m)``, complex
+        Eigenvectors of :math:`H(\\mathbf k)` (columns): every state of the sum, not
+        necessarily all ``n``.
+    centres : ndarray, shape ``(n, 3)``
+        :func:`orbital_centres` (bohr).
+    dipoles, curl : ndarray, shape ``(3, n, n)``, complex
+        :math:`\\mathbf d(\\mathbf k)` (bohr) and :math:`\\nabla_{\\mathbf k}\\times\\mathbf d`
+        (bohr\\ :sup:`2`) of :func:`~PAOFLOW.hamiltonian.position_dipoles.position_dipole_geometry`.
+    base_operator : sequence of 3 matrices, optional
+        ``Sj``, for the spin current.
+    projector : matrix, optional
+        An orbital projector of the current: not supported.
+
+    Returns
+    -------
+    response_position : ndarray, shape ``(m, m)``, complex
+        :math:`p^i = \\tfrac12 U^\\dagger\\{O, X^i\\}U`, :math:`O = S_a` or 1.
+    field_position : ndarray, shape ``(m, m)``, complex
+        :math:`c^j = U^\\dagger X^j U`.
+    curl_diagonal : ndarray, shape ``(m,)``
+        :math:`\\mathrm{Re}\\,[U^\\dagger\\tfrac12\\{O, \\partial_i d_j - \\partial_j d_i\\}U]_{nn}`.
+    product_diagonal : ndarray, shape ``(m,)``
+        :math:`2\\,\\mathrm{Im}\\,[U^\\dagger\\tfrac12\\{O, X^i\\}X^jU]_{nn}`, the product
+        :math:`2\\,\\mathrm{Im}(p^ic^j)_{nn}` over the whole PAO space.
+
+    Raises
+    ------
+    NotImplementedError
+        With ``projector``: the derivative form has no counterpart for a site-projected
+        current; ``gradient_and_momenta(dipole_curvature='kubo')`` keeps the Kubo products.
+    ValueError
+        Another observable.
+
+    Notes
+    -----
+    :math:`X = -(\\hat\\tau + \\mathbf d)` is the position of the basis in the variable of
+    ``dHksp`` (which is :math:`-v`): with it the dipole velocity is
+    :math:`G_{nm} = i(\\varepsilon_n - \\varepsilon_m)(\\mathcal A + c)_{nm}`, with
+    :math:`\\mathcal A` the connection of the eigenvectors. The products with :math:`O` are
+    formed in the orbital basis, that is over the whole PAO space whatever columns
+    ``eigenvectors`` holds; :math:`O` commutes with the position and maps the basis into itself,
+    so they do not depend on the energies of the states outside the sum.
+    """
+    from ..hamiltonian.position_dipoles import curl_component
+
+    if projector is not None:
+        raise NotImplementedError(
+            'the derivative form of the position dipoles has no counterpart for a projected '
+            "current; use gradient_and_momenta(dipole_curvature='kubo') for the Kubo products"
+        )
+    if observable not in DIPOLE_CURVATURE_OBSERVABLES:
+        raise ValueError(f'no derivative form for {observable!r}')
+    i, j = indices[-2], indices[-1]
+    m = eigenvectors.shape[1]
+    if i == j:
+        zeros = np.zeros((m, m), dtype=complex)
+        return zeros, zeros.copy(), np.zeros(m), np.zeros(m)
+    x_i = -(dipoles[i] + np.diag(centres[:, i]))
+    x_j = -(dipoles[j] + np.diag(centres[:, j]))
+    component, sign = curl_component(i, j)
+    curl_ij = sign * curl[component]
+    if observable == 'spin_current':
+        if base_operator is None:
+            raise KeyError('spin_current needs Sj (PAOFLOW.spin_operator)')
+        weight = base_operator[indices[0]]
+        weight = weight.toarray() if hasattr(weight, 'toarray') else np.asarray(weight)
+        x_i = 0.5 * (weight @ x_i + x_i @ weight)
+        curl_ij = 0.5 * (weight @ curl_ij + curl_ij @ weight)
+    left = eigenvectors.conj().T
+    response_position = left @ x_i @ eigenvectors
+    field_position = left @ x_j @ eigenvectors
+    curl_diagonal = np.real(np.einsum('in,ij,jn->n', eigenvectors.conj(), curl_ij, eigenvectors))
+    product = x_i @ x_j
+    product_diagonal = 2.0 * np.imag(
+        np.einsum('in,ij,jn->n', eigenvectors.conj(), product, eigenvectors)
+    )
+    return response_position, field_position, curl_diagonal, product_diagonal
+
+
+def position_curvature_k(
+    observable: str,
+    indices: tuple[int, ...],
+    energies: NDArray[np.float64],
+    eigenvectors: NDArray[np.complex128],
+    centres: NDArray[np.float64],
+    dipoles: NDArray[np.complex128],
+    curl: NDArray[np.complex128],
+    regulariser: float,
+    cutoff: float,
+    base_operator: Sequence[Any] | None = None,
+    projector: Any | None = None,
+    inside_window: NDArray[np.bool_] | None = None,
+) -> NDArray[np.float64]:
+    """Correction of the derivative form at one k-point, for the states of a Berry sum.
+
+    Parameters
+    ----------
+    observable, indices, centres, dipoles, curl, base_operator, projector
+        As :func:`position_pair_k`.
+    energies : ndarray, shape ``(m,)``
+        Energies of the states at hand (eV): every state of the basis in the dense pipeline,
+        the solved ones in the sparse backend.
+    eigenvectors : ndarray, shape ``(n, m)``, complex
+        Their eigenvectors.
+    regulariser, cutoff : float
+        Those of the Kubo sum (:func:`~PAOFLOW.response.kubo_kernels.berry_curvature`).
+    inside_window : ndarray of bool, shape ``(m,)``, optional
+        The states of the sum (:func:`states_in_window`): the correction of the others is set to
+        zero. ``None`` keeps every state.
+
+    Returns
+    -------
+    ndarray, shape ``(m,)``
+        :math:`\\Delta_n` of :func:`~PAOFLOW.response.kubo_kernels.position_curvature_correction`,
+        to be added to the Berry curvature of the same sum, in the convention of the matrices
+        of :func:`band_pair_k` (and of :func:`band_matrices_k`, whose two signs cancel).
+
+    Notes
+    -----
+    :math:`\\Delta_n` is the contribution of the space outside the PAO basis, the same with and
+    without a window or a band limit: these act on the sum over the basis as they do without
+    dipoles (the Kubo terms of the states above them drop out, position products included). The
+    products over the basis are subtracted over every state, those not at hand at weight 1. The
+    per-band values depend on the rotation of degenerate states; the sums over a degenerate
+    group, and every occupation-weighted quantity, do not.
+    """
+    from .kubo_kernels import position_curvature_correction
+
+    response_position, field_position, curl_diagonal, product_diagonal = position_pair_k(
+        observable, indices, eigenvectors, centres, dipoles, curl, base_operator, projector
+    )
+    correction = position_curvature_correction(
+        energies,
+        response_position,
+        field_position,
+        curl_diagonal,
+        regulariser,
+        cutoff,
+        product_diagonal,
+    )
+    if inside_window is not None:
+        correction = np.where(inside_window, correction, 0.0)
+    return correction
+
+
+def position_curvature(
+    data_controller: 'DataController',
+    observable: str,
+    indices: tuple[int, ...],
+    ik: int,
+    ispin: int,
+    regulariser: float,
+    cutoff: float,
+    projector: Any | None = None,
+    window_top: float | None = None,
+    nb: int | None = None,
+) -> NDArray[np.float64] | None:
+    """:func:`position_curvature_k` from the arrays of the DataController, at one local k-point.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads ``E_k``, ``v_k``, ``Dnm``, ``Sj`` and the cache of
+        :func:`~PAOFLOW.hamiltonian.position_dipoles.position_dipole_geometry` (built on the
+        first call).
+    observable : str
+        Key of :data:`OBSERVABLES`.
+    indices : tuple of int
+        From :func:`parse_component`.
+    ik, ispin : int
+        Local k-point and spin channel.
+    regulariser, cutoff : float
+        Those of the Kubo sum.
+    projector : matrix, optional
+        Orbital projector of the current (raises, see :func:`position_pair_k`).
+    window_top : float, optional
+        Window top of the term (:func:`term_window_top`, eV).
+    nb : int, optional
+        The sum runs over the first ``nb`` states (the band limit of ``kubo_response``);
+        ``None``: every state.
+
+    Returns
+    -------
+    ndarray, shape ``(nb,)``, or None
+        :math:`\\Delta_n` of the states of the sum, computed with every state of the basis and
+        set to zero above the window top; ``None`` when the derivative form does not apply
+        (:func:`dipole_curvature_applies`), and the Kubo sum stays as it is.
+    """
+    from ..hamiltonian.position_dipoles import position_dipole_geometry
+
+    arry, attr = data_controller.data_dicts()
+    if not dipole_curvature_applies(attr, observable):
+        return None
+    dipoles, curl = position_dipole_geometry(data_controller)
+    energies = arry['E_k'][ik, :, ispin]
+    vectors = arry['v_k'][ik, :, :, ispin]
+    correction = position_curvature_k(
+        observable,
+        indices,
+        energies,
+        vectors,
+        orbital_centres(arry.get('Dnm'), vectors.shape[0]),
+        dipoles[ik],
+        curl[ik],
+        regulariser,
+        cutoff,
+        arry.get(OBSERVABLES[observable].base),
+        projector,
+        states_in_window(energies, window_top),
+    )
+    return correction if nb is None else correction[:nb]
+
+
 def band_pair(
     data_controller: 'DataController',
     observable: str,

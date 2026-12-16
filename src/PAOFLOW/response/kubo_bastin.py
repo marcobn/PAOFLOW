@@ -42,8 +42,10 @@ from .kubo_operators import (
     OBSERVABLES,
     band_matrices,
     component_label,
+    dipole_curvature_applies,
     parse_component,
     physical_bands,
+    position_curvature,
     term_window_top,
     unit_factor,
 )
@@ -314,6 +316,15 @@ def kubo_bastin_response(
     ------
     ValueError
         Unknown term, non-positive ``eta`` or a spin observable without a spinor basis.
+    NotImplementedError
+        A projected current in the intrinsic term with the derivative form of the dipoles.
+
+    Notes
+    -----
+    With position dipoles in the velocity the intrinsic term of the charge and spin currents
+    takes the derivative form (``gradient_and_momenta(dipole_curvature='derivative')``, the
+    default; :func:`.kubo_operators.position_curvature`). The surface and sea terms keep the
+    Kubo products of the dipole velocity.
     """
     arry, attr = data_controller.data_dicts()
     mu = np.asarray(mu, dtype=float)
@@ -322,6 +333,15 @@ def kubo_bastin_response(
         data_controller, observable, mu, eta, terms, temperature, two_dimensional, nspin
     )
 
+    if (
+        'intrinsic' in terms
+        and projector is not None
+        and dipole_curvature_applies(attr, observable)
+    ):
+        raise NotImplementedError(
+            'the derivative form of the position dipoles has no counterpart for a projected '
+            "current; use gradient_and_momenta(dipole_curvature='kubo')"
+        )
     results = {}
     for component in components:
         indices = parse_component(observable, component)
@@ -344,6 +364,21 @@ def kubo_bastin_response(
                         omega[ik, :, ispin] = -kernels.berry_curvature(
                             arry['E_k'][ik, :nb, ispin], response, field, regulariser, 1.0e-12
                         )
+                        # derivative form of the position dipoles (omega is minus the curvature)
+                        correction = position_curvature(
+                            data_controller,
+                            observable,
+                            indices,
+                            ik,
+                            ispin,
+                            regulariser,
+                            1.0e-12,
+                            projector,
+                            top,
+                            nb,
+                        )
+                        if correction is not None:
+                            omega[ik, :, ispin] -= correction
                 if exact:
                     energies = arry['E_k'][start : start + len(ks), :nb, ispin]
                     surface, intraband = kernels.surface_kernel(energies, pairs, grid, eta)

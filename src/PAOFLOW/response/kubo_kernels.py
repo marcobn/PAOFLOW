@@ -223,6 +223,83 @@ def berry_curvature(
     return -2.0 * np.sum(np.imag(response * field.T) / denominator, axis=1)
 
 
+def position_curvature_correction(
+    energies: NDArray[np.float64],
+    response_position: NDArray[np.complex128],
+    field_position: NDArray[np.complex128],
+    curl_diagonal: NDArray[np.float64],
+    regulariser: float,
+    cutoff: float = 1.0e-4,
+    product_diagonal: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    r"""Derivative form of the position dipoles in :func:`berry_curvature`, one k-point.
+
+    The correction :math:`\Delta_n` that turns the Kubo sum of a velocity with position dipoles,
+    :math:`\Omega^K_n` (:func:`berry_curvature`), into the derivative form
+    :math:`\Omega^D_n = \Omega^K_n + \Delta_n` (X. Wang, J. R. Yates, I. Souza and
+    D. Vanderbilt, Phys. Rev. B 74, 195118 (2006)).
+
+    Parameters
+    ----------
+    energies : ndarray, shape ``(m,)``
+        Band energies of the states at hand (eV).
+    response_position : ndarray, shape ``(m, m)``, complex
+        :math:`p^i = \tfrac12\{O, c^i\}` in the band basis, with :math:`O = 1` for the charge
+        current (:func:`~PAOFLOW.response.kubo_operators.position_pair_k`).
+    field_position : ndarray, shape ``(m, m)``, complex
+        :math:`c^j`, the position of the basis in the band basis.
+    curl_diagonal : ndarray, shape ``(m,)``
+        :math:`\mathrm{Re}\,[\tfrac12\{O, \partial_i c_j - \partial_j c_i\}]_{nn}`.
+    regulariser : float
+        :math:`\delta` of the Kubo sum (eV).
+    cutoff : float
+        As :func:`berry_curvature`: pairs left out of the sum are left out here.
+    product_diagonal : ndarray, shape ``(m,)``, optional
+        :math:`2\,\mathrm{Im}\,(p^i c^j)_{nn}` over the whole PAO space (formed in the orbital
+        basis); ``None``: the sum over the ``m`` states at hand, which is the same when they are
+        every state of the basis.
+
+    Returns
+    -------
+    ndarray, shape ``(m,)``
+        :math:`\Delta_n`.
+
+    Notes
+    -----
+    .. math::
+
+        \Delta_n = \mathrm{Re}\,[\tfrac12\{O, \mathrm{curl}\}]_{nn}
+            + 2\sum_{m}\mathrm{Im}\,[p^i_{nm}c^j_{mn}]\,
+              \frac{\varepsilon_{nm}^2}{\varepsilon_{nm}^2 + \delta^2},
+
+    with :math:`m` over every state of the PAO basis. The Kubo sum of the basis contains the
+    products :math:`c^i_{nm}c^j_{mn}` with the weight :math:`w_{nm} = \varepsilon_{nm}^2/
+    (\varepsilon_{nm}^2 + \delta^2)`; the second term removes them and the curl restores the product
+    over the complete space at weight 1. :math:`\Delta_n` is the contribution of the space outside
+    the basis: a band limit or the window of the filtered states acts on the sum over the basis as
+    it does without dipoles. Evaluated as
+    :math:`\mathrm{curl}_n + 2\,\mathrm{Im}(p^ic^j)_{nn} - 2\sum_m(1 - w_{nm})\,\mathrm{Im}[p^i_{nm}
+    c^j_{mn}]`, so the states not at hand enter at :math:`w = 1` (exact when they are far from
+    :math:`\varepsilon_n` on the scale of :math:`\delta`).
+
+    For :math:`O = 1` and :math:`\delta \to 0` the result is exact: the Berry curvature of the
+    eigenvectors, integrating to the Chern number for any periodic :math:`\mathbf d`. For a spin
+    :math:`O` that commutes with the position and maps the basis into itself it is exact when
+    :math:`O` is conserved; otherwise the states outside the basis enter at the far-state
+    estimate and the symmetric part of their products (the quantum metric of the basis) is left
+    out.
+    """
+    gap = (energies - energies[:, None]) ** 2
+    denominator = gap + regulariser**2
+    kept = denominator >= cutoff
+    missing = np.ones_like(gap)  # 1 - w: the weight a product lacks in the Kubo sum
+    missing[kept] = regulariser**2 / denominator[kept]
+    products = np.imag(response_position * field_position.T)
+    if product_diagonal is None:
+        product_diagonal = 2.0 * np.sum(products, axis=1)
+    return curl_diagonal + product_diagonal - 2.0 * np.sum(products * missing, axis=1)
+
+
 def fermi_dirac(energies: NDArray[np.float64], mu: NDArray[np.float64], kT: float) -> NDArray:
     """Fermi-Dirac occupations, overflow-safe.
 

@@ -242,7 +242,11 @@ remaining differences:
   `position_dipoles=False` switches them off. If the default cannot build them (e.g. a doubled cell),
   the run warns and goes on without them; an explicit `True` raises. They vanish on the diagonal and in
   degenerate blocks, so group velocities, transport and adaptive smearing do not change (integration
-  example10 is bit-identical); building them costs extra time (example10: 37 s of 80 s).
+  example10 is bit-identical); building them costs extra time (example10: 37 s of 80 s). The intrinsic
+  term of the charge and spin currents takes the derivative form of the dipoles by default
+  (`gradient_and_momenta(dipole_curvature='derivative')`; the Kubo products over the PAO states break the
+  integer Chern number); the surface and sea terms keep the products
+  ([response engine](response-engine.md), step 2e).
 - Workspace: `validation/kubo_bastin/optics_vs_epsilon/` (`compare.py`, cases si, al, gaas; the run with
   the earlier ħω + iη lineshape in `before_oscillator/`).
 

@@ -11,6 +11,9 @@ if TYPE_CHECKING:
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 
+#: Pairs with :math:`\varepsilon_{nm}^2 + \delta^2` below this (eV^2) are left out of the Berry sums.
+BERRY_CUTOFF = 1.0e-4
+
 
 def hall_settings(data_controller, tensor_key, tensor, emin, emax, ne, delta, fermi_up, fermi_dw):
     """Store the arguments shared by ``PAOFLOW.anomalous_Hall``, ``spin_Hall`` and ``orbital_Hall``
@@ -471,17 +474,35 @@ def berry_curvature_component(
     (ene, value, Om_zk) : tuple
         As :func:`do_Berry_curvature`.
 
+    Raises
+    ------
+    NotImplementedError
+        A projected current with the derivative form of the dipoles (raised on every rank before
+        the k loop).
+
     Notes
     -----
     The pairs are those of :func:`~PAOFLOW.response.kubo_operators.band_pair` for spin channel
     0, the only one :func:`do_Berry_curvature` reads; no ``(nk, nawf, nawf)`` array is stored.
+    With position dipoles in the velocity the charge and spin currents take the derivative form
+    (``gradient_and_momenta(dipole_curvature='derivative')``, the default):
+    :func:`~PAOFLOW.response.kubo_operators.position_curvature` is added at every k-point.
     """
-    from .kubo_operators import band_pair
+    from .kubo_operators import band_pair, dipole_curvature_applies, position_curvature
 
     arrays, attributes = data_controller.data_dicts()
     snktot, _, nbands, _ = arrays['v_k'].shape
     Om_znkaux = np.zeros((snktot, nbands), dtype=float)
     deltap = attributes['deltaH']
+    # spin_Hall without shc_proj passes the identity: no projection
+    site_projector = projector
+    if projector is not None and np.array_equal(projector, np.eye(projector.shape[0])):
+        site_projector = None
+    if site_projector is not None and dipole_curvature_applies(attributes, observable):
+        raise NotImplementedError(
+            'the derivative form of the position dipoles has no counterpart for a projected '
+            "current (shc_proj); use gradient_and_momenta(dipole_curvature='kubo')"
+        )
     for ik in range(snktot):
         jk, pk = band_pair(
             data_controller,
@@ -494,6 +515,19 @@ def berry_curvature_component(
             window_top=window_top,
         )
         Om_znkaux[ik] = berry_curvature_k(arrays['E_k'][ik, :, 0], jk, pk, deltap)
+        correction = position_curvature(
+            data_controller,
+            observable,
+            indices,
+            ik,
+            0,
+            deltap,
+            BERRY_CUTOFF,
+            site_projector,
+            window_top,
+        )
+        if correction is not None:
+            Om_znkaux[ik] += correction
     return berry_integral(data_controller, Om_znkaux)
 
 

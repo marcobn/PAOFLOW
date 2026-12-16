@@ -164,6 +164,11 @@ class LinearResponse(MeshProperty):
                 self._acc[(kind, tensor)][:, ispin] += eqn1_response_k(op1, op2, E, ene, self.gamma)
             elif kind == 'eqn3':
                 Om = eqn3_berry_k(op1, op2, E, self.delta)
+                correction = self.engine.position_curvature_at(
+                    kp, observable, tensor, self.delta, 1.0e-4, self.Sj, None, inside
+                )
+                if correction is not None:
+                    Om = Om + correction
                 self._acc[(kind, tensor)][:, ispin] += eqn3_occupied_sum(
                     E_block, widths, Om[None], ene, attr['smearing']
                 )

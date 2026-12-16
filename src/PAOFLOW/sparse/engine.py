@@ -1139,13 +1139,24 @@ class SparseEngine:
         nonlocal_velocity_sign=None,
         position_dipoles=None,
         position_dipole_level='full',
+        dipole_curvature='derivative',
     ):
         """Optional: velocities come from the fused mesh pass; momenta are formed per k if needed.
 
         The k-indexed ``pksp`` never exists.  ``band_curvature=True`` adds ``d2Ed2k`` to the next
         mesh pass (full spectrum per k; see :func:`~PAOFLOW.sparse.mesh.run_mesh`).
+        ``dipole_curvature`` as the dense method: with the dipoles on, the Berry curvature of the
+        charge and spin currents takes the derivative form, the curl of ``d(k)`` built one
+        k-point at a time (:meth:`position_curvature_at`).
         """
+        from ..response.kubo_operators import DIPOLE_CURVATURE_FORMS
+
         attr = self.data_controller.data_attributes
+        if dipole_curvature not in DIPOLE_CURVATURE_FORMS:
+            raise ValueError(
+                f'dipole_curvature must be one of {DIPOLE_CURVATURE_FORMS}, got {dipole_curvature!r}'
+            )
+        attr['dipole_curvature'] = dipole_curvature
         if (
             nonlocal_velocity
             or nonlocal_velocity_inject
@@ -1245,6 +1256,85 @@ class SparseEngine:
                 'doubled one' % (dipole.shape[-1], self.H.nawf)
             )
         return dipole
+
+    def _dipole_curl_at(self, kfrac, params):
+        """Curl of the position dipoles ``(3, nawf, nawf)`` at crystal ``kfrac`` (six builds)."""
+        from ..hamiltonian.position_dipoles import position_dipole_curl
+
+        k_cart = kfrac @ self.data_controller.data_arrays['b_vectors']
+        return position_dipole_curl(self.data_controller, k_cart[:, None], **params)[0]
+
+    def dipole_curvature_active(self, observable: str) -> bool:
+        """Whether the Berry curvature of ``observable`` takes the derivative form in this run
+        (the dipoles in the mesh plan, ``dipole_curvature='derivative'``)."""
+        from ..response.kubo_operators import dipole_curvature_applies
+
+        return dipole_curvature_applies(
+            self.data_controller.data_attributes, observable, dipoles='dipoles' in self._mesh_plan
+        )
+
+    def position_curvature_at(
+        self,
+        kp,
+        observable: str,
+        indices: tuple[int, ...],
+        regulariser: float,
+        cutoff: float,
+        base_operator=None,
+        projector=None,
+        inside=None,
+        nb: int | None = None,
+    ):
+        """Correction of the derivative form of the dipoles at one k-point of a mesh pass.
+
+        The sparse side of :func:`~PAOFLOW.response.kubo_operators.position_curvature`:
+        ``d(k)`` is the one the pass built for the velocity (``kp.position_dipoles``), the curl
+        is built here once per k-point and kept on ``kp``. Dense per-k scratch within
+        ``dense_n_max`` (checked by :meth:`position_dipole_correction`).
+
+        Parameters
+        ----------
+        kp : KPoint
+            The k-point of the pass.
+        observable, indices, regulariser, cutoff, base_operator, projector
+            As :func:`~PAOFLOW.response.kubo_operators.position_curvature_k`.
+        inside : ndarray of bool, optional
+            The window of the filtered states over ``kp.E``: the correction of the states above
+            it is set to zero.
+        nb : int, optional
+            The sum runs over the first ``nb`` states (the correction is computed with every
+            solved state and cut there).
+
+        Returns
+        -------
+        ndarray, shape ``(nb,)``, or None
+            :math:`\Delta_n`, or ``None`` when the derivative form does not apply.
+        """
+        from ..response.kubo_operators import orbital_centres, position_curvature_k
+
+        if not self.dipole_curvature_active(observable):
+            return None
+        if getattr(kp, 'position_dipoles', None) is None:
+            raise RuntimeError('the mesh pass gave this k-point no position dipoles')
+        curl = kp.__dict__.get('_position_dipole_curl')
+        if curl is None:
+            curl = self._dipole_curl_at(kp.kvec, self._mesh_plan['dipoles'][0])
+            kp.__dict__['_position_dipole_curl'] = curl
+        correction = position_curvature_k(
+            observable,
+            indices,
+            kp.E,
+            kp.V,
+            orbital_centres(self._Dnm, kp.V.shape[0]),  # the engine keeps Dnm
+            kp.position_dipoles(),
+            curl,
+            regulariser,
+            cutoff,
+            base_operator,
+            projector,
+            inside,
+        )
+        return correction if nb is None else correction[:nb]
 
     def adaptive_smearing(
         self,

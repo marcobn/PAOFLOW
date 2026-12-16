@@ -75,6 +75,7 @@ nonlocal-velocity
 position-dipoles
 kubo-bastin
 response-engine
+orbital-operator-plan
 scattering-channels
 landauer-3d-and-hall
 magnetic-fields

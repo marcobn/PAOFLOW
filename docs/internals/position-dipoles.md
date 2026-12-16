@@ -130,6 +130,17 @@ reference and lies 15–19 % above the exact spectrum, which is why agreement wi
 not a validation of a velocity operator.
 
 ## Open points
+- Geometric terms (15 Dec 2026). In a Kubo sum over the PAO states the dipole velocity multiplies
+  position matrix elements over a finite basis, and a geometric sum loses the states outside it: in
+  monolayer MoS2 the mirror Chern number in the gap comes out as $2$–$4.7\cdot10^{-3}$ instead of 0,
+  converged in k (`validation/dipoles_window_MoS2_2026-12-15/REPORT.md`). The derivative form of Wang, Yates,
+  Souza and Vanderbilt (2006), with the curl of $\mathbf d$ in place of the products, restores the integer
+  in every preset. The dipoles themselves are right: between the same DFT states they make the velocity
+  independent of the preset within 1–2%. Done (15 Dec 2026): the Berry curvature of the charge and spin
+  currents takes the derivative form whenever the dipoles are on
+  (`gradient_and_momenta(dipole_curvature='derivative')`, the default; `'kubo'` keeps the products). The
+  orbital current, the orbital moment and the optical responses keep the Kubo products.
+  [Response engine](response-engine.md), step 2e.
 - Any pseudopotential type: the catalog of `load_pao_orbitals` reads only the atomic orbitals (the
   basis tables of the projection, else the UPF `PP_PSWFC` block), so ultrasoft and PAW saves run the
   dipole route like norm-conserving ones (the norm-conserving guard of the removed term went with it on

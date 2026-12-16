@@ -16,8 +16,9 @@ dense modules and five sparse ones. This page records the plan that removes the 
 steps, and what each step changed.
 
 - **Step 1**, refactor with outputs unchanged: done (15 Dec 2026).
-- **Step 2**, physics changes: 2a (the window of the filtered states, an option) done (15 Dec 2026);
-  2b–2d planned, each waiting for a decision listed below.
+- **Step 2**, physics changes: 2a (the window of the filtered states, an option) and 2e (the position
+  dipoles of the geometric terms in derivative form, the default with dipoles) done (15 Dec 2026); 2b–2d
+  planned, each waiting for a decision listed below.
 - **Step 3**, deprecations: planned.
 
 ## Decisions
@@ -30,6 +31,9 @@ steps, and what each step changed.
   `kubo_operators.py`; the kernels are those of `kubo_kernels.py` where the route has the same physics.
   Each route keeps its own settings, occupations, sign and writer.
 - **Physics changes come after the refactor**, one at a time, each with its validation (step 2).
+- **Position dipoles in the geometric terms take the derivative form** (15 Dec 2026, step 2e): the
+  default `gradient_and_momenta(dipole_curvature='derivative')` whenever the dipoles are on; `'kubo'`
+  keeps the Kubo products for comparison.
 - **The window of the filtered states is an option, off by default** (15 Dec 2026, step 2a). One run-level
   setting, `pao_hamiltonian(filtered_states='window', window_margin=0.3)`, read by the provider and by
   every route that sums over bands, dense and sparse. The default `'keep'` leaves every output as it was.
@@ -213,6 +217,168 @@ Decision: keep and document, or align with `kubo_response`.
 **2d. One occupation sum** in `kubo_kernels`, for the four copies listed above (last-bit changes), and
 removal of `legacy_matmul`.
 
+**2e. Position dipoles in the geometric terms: the derivative form (done, 15 Dec 2026; the default with
+dipoles).**
+
+*The problem.* With `position_dipoles` (the default for internal projections since 15 Nov 2026) the
+velocity is $v = \partial H + i[H, \hat\tau + \mathbf d]$, and every route multiplies its matrix elements in a
+Kubo sum over the PAO states. For $n \neq m$, in the convention of `dHksp` ($= -v$),
+$G_{nm} = i(E_n - E_m)(\mathcal A + c)_{nm}$, with $\mathcal A$ the connection of the eigenvectors and
+$c = -U^\dagger(\hat\tau + \mathbf d)U$ the position of the basis in the band basis. A geometric sum then
+contains products $c^x_{nl} c^y_{ln}$ over the PAO states $l$ only. These stand for a sum over the complete
+space, and the states outside the basis do not drop out with their energy. In MoS2
+(`validation/dipoles_window_MoS2_2026-12-15/REPORT.md`, tests (c) and (d)):
+
+- the dipoles make the velocity between the same DFT states independent of the preset (1–2% between
+  standard and extended, against 71–90% without them), so $\mathbf d$ itself is right;
+- the mirror Chern number in the gap, an integer, comes out as $2$–$4.7\cdot10^{-3}$ from the Kubo sum with
+  dipoles, converged in k and dependent on the preset. This is the in-gap SHC of test (a);
+- the excess is exactly $cc - \mathrm{curl}$, the curvature of the position connection truncated to the PAO
+  space. With the products $cc$ replaced by the derivative of $\mathbf d$, the form of X. Wang, J. R. Yates,
+  I. Souza and D. Vanderbilt, Phys. Rev. B 74, 195118 (2006), the integer comes back in every preset.
+
+*The formula.* At one k-point, with $\Omega^K_n$ the Berry curvature of the Kubo sum of a route (the
+matrices of `band_pair_k`, whose signs cancel in the product), the derivative form is
+$\Omega^D_n = \Omega^K_n + \Delta_n$ with
+
+$$
+\Delta_n = \mathrm{Re}\,[\tfrac12\{O, \mathrm{Curl}\}]_{nn}
+  + 2\sum_{m}\mathrm{Im}\,[p^i_{nm}\,c^j_{mn}]\,w_{nm},
+\qquad w_{nm} = \frac{\varepsilon_{nm}^2}{\varepsilon_{nm}^2+\delta^2},
+\qquad p^i = \tfrac12\{O, c^i\},\qquad
+\mathrm{Curl} = U^\dagger(\partial_{k_i} d_j - \partial_{k_j} d_i)U,
+$$
+
+$O = 1$ for the charge current and $O = S_a$ for the spin current $\tfrac12\{S_a, v\}$. The sum runs over
+every PAO state $m$, with $w_{nm} = 0$ for the pairs the Kubo sum drops (below the cutoff). $\Delta$ is the
+contribution of the space outside the PAO basis, so it does not depend on which PAO states a route sums
+over (`kubo_kernels.position_curvature_correction`).
+
+- The second term cancels the products $c^i c^j$ that the Kubo sum forms over the PAO states, with the
+  weight they have there (the same regulariser $\delta$ and cutoff). The curl restores the product over the
+  complete space at weight 1, since the curvature of the position connection of a complete basis vanishes.
+- Computed as $\mathrm{curl}_n + 2\,\mathrm{Im}[U^\dagger\tfrac12\{O, X^i\}X^jU]_{nn}
+  - 2\sum_m (1 - w_{nm})\,\mathrm{Im}[p^i_{nm}c^j_{mn}]$, with $X = -(\hat\tau + \mathbf d)$. The second
+  term is formed in the orbital basis, that is over the whole PAO space; the last runs over the states at
+  hand. A state the caller has not solved (sparse) enters at $w = 1$. Nothing depends on the energy of the
+  states outside the sum, $\kappa$ included.
+- Charge current, $\delta \to 0$: exact, the Berry curvature of the eigenvectors. For any periodic
+  $\mathbf d$, $\int\Omega^D$ is the Chern number of the eigenvectors.
+- Spin current: $S_a$ commutes with the position and maps the basis into itself (one radial function per
+  shell and $l$). The states outside the PAO space enter at the far-state estimate,
+  $-\mathrm{Im}[(\{O, c^i\}Qc^j)_{nn}]$ with the energy ratio $(E_l - E_m)/(E_n - E_m) \to 1$; the
+  symmetric part of their products (the quantum metric of the basis) is left out. Exact for a conserved
+  spin, where $\Delta^S_n = s_n\Delta_n$. The design draft wrote $\mathrm{Im}(S[c^i, c^j])_{nn}$, which is
+  wrong for a non-conserved spin; the form above is the derived one.
+- Within a degenerate group the per-band values depend on the rotation; the group sums and every
+  occupation-weighted quantity do not. A band limit that cuts a degenerate group (`bands=` of
+  `kubo_response`) makes both the Kubo sum and $\Delta$ depend on the rotation.
+- The window of step 2a and the band limit act on the rows only (decision D2, option B): $\Delta_n$ is
+  computed with every state, set to zero for $n \notin W$ and kept for the first `nb` bands. The products
+  with the PAO states above the window stay in the Kubo terms the window removes, so
+  $\Omega^D_W = \Omega^D - K_{\mathrm{above}}$: the window acts on the derivative form exactly as on the
+  Kubo sum. Option A ($m \in W$ only, the states above the window counted at weight 1 through the curl, as
+  if they were outside the basis) was implemented first and dropped after the MoS2 validation: it adds
+  9–20$\cdot10^{-3}$ spin Chern units to the windowed in-gap SHC of the standard and extended presets.
+
+*Scope.*
+
+| Term | Derivative form | Why |
+|---|---|---|
+| Berry curvature of the charge current: `anomalous_Hall` (DC, `ahcEf`, `Berry_ij.bxsf`), `linear_response('ahc')` (Eq. 3), the intrinsic charge current of `kubo_response` | yes | exact |
+| Spin currents $\tfrac12\{S_a, v\}$: `spin_Hall` (DC), `linear_response('shc')` (Eq. 3), the intrinsic spin current of `kubo_response` | yes | exact for a conserved spin, the metric part left out otherwise. In MoS2 that part is at most the 10–35% of the in-gap $S_z$ excess that the mirror Chern number does not explain (extended and minimal presets) |
+| A site-projected current (`spin_Hall(shc_proj=...)`, `projection=` of `kubo_response`) | raises | no derivation carries over to $\tfrac12(PJ + JP)$; `NotImplementedError` names `dipole_curvature='kubo'` |
+| Orbital currents $\tfrac12\{L_z, v\}$ | no | $L_z$ does not commute with the position: the replacement needs $\langle w|L\,r|w\rangle$. The truncation error stays (estimated at about 1% of the windowed OHC of MoS2, not measured) |
+| `orbital_moment`, `orbital_magnetization` | no | the moment has the weight $E_l - E_n$, not geometric; `orbital_magnetization(method='modern')` refuses dipoles for atomic bases, so its Berry term never sees them |
+| Surface and sea terms of `kubo_response`, AC Hall | no | finite-frequency or broadened terms: the missing states enter with energy denominators |
+| Non-linear optics with dipoles (shift current, generalized derivative) | not in 2e | needs the full derivative $\partial_a d_b$, not only its curl (Ibañez-Azpiroz, Tsirkin, Souza 2018); `position_dipole_curl` builds the six derivatives on the way |
+| Optics, densities | no | decaying or resonant terms |
+
+*Implementation.*
+
+- `hamiltonian/position_dipoles.py`: `position_dipole_curl(dc, kgrid, step=CURL_STEP, **table_params)`,
+  central differences of `position_dipoles_on_grid` at $\mathbf k \pm \delta\hat e_a$
+  ($\delta = 10^{-4}$ bohr$^{-1}$; six builds per k-point, in blocks of k within 1 GB);
+  `position_dipole_geometry(dc)` builds $\mathbf d$ and its curl at the local k-points (the `scatter_full`
+  layout of `dHksp`) on first use and caches them (`arrays['position_dipoles_k']`,
+  `arrays['position_dipole_curl_k']`); `drop_position_dipole_geometry` removes them
+  (`gradient_and_momenta`, `position_dipole_correction`). `position_dipole_correction` stores its table
+  parameters in `arrays['_PD_params']`, so the curl is that of the dipoles of the velocity, and sets
+  `attr['velocity_dipoles']` when it injects.
+- `kubo_operators.py`: `DIPOLE_CURVATURE_FORMS`, `DIPOLE_CURVATURE_OBSERVABLES`,
+  `dipole_curvature_applies(attr, observable, dipoles=None)`, `orbital_centres(Dnm, n)`,
+  `position_pair_k` ($p^i$, $c^j$, the curl diagonal), `position_curvature_k` (the correction from the data
+  of one k-point, shared with the sparse backend) and `position_curvature` (from the DataController, `None`
+  when the form does not apply). The contract of `band_pair_k` is unchanged.
+- Routes: `do_Hall.berry_curvature_component` adds the correction at every k-point (and raises for a
+  projected current before the k loop, on every rank), `linear_response_eqn3.calc_chi2` likewise, the
+  intrinsic term of `kubo_bastin_response` subtracts it from `omega` (minus the curvature).
+- A run that computes only optics or transport builds neither $\mathbf d$ nor its curl.
+
+*Interface.* `gradient_and_momenta(..., dipole_curvature='derivative')`, stored in
+`attr['dipole_curvature']`; `'kubo'` keeps the Kubo products of the dipole velocity, the form before
+15 Dec 2026. No effect without dipoles. A driver reads as before:
+
+```python
+paoflow.gradient_and_momenta()           # dipoles on for internal projections, derivative form
+paoflow.adaptive_smearing()
+paoflow.anomalous_Hall(emin=-1.0, emax=1.0, ne=201)
+```
+
+- No new output file: `ahcEf_ij.dat`, `Berry_ij.bxsf`, `shcEf_*.dat` and the `kubo_response` files change
+  content only. The argument enters the run record through the recorded call (`@recorded` on the class),
+  so the fair-records skill asks for no catalogue entry.
+- No `CHANGED` entries: the legacy references (`test_kubo_legacy_parity.py`, the models) and the QE
+  integration references with Hall routes (examples 04, 05, 07, 08, 14) use projwfc projections, without
+  dipoles. Every run with internal projections and a geometric route of the charge or spin current changes.
+
+*Sparse role.* `SparseEngine.gradient_and_momenta` takes `dipole_curvature` with the same default. The
+mesh pass gives each k-point `kp.position_dipoles`, the $\mathbf d(\mathbf k)$ of the velocity term, built
+once and shared with `_DipoleGradient`. `SparseEngine.position_curvature_at` builds the curl once per
+k-point (kept on the `KPoint`) and calls `position_curvature_k`, with the orbital centres of the `Dnm` the
+engine keeps (`_Dnm`; the arrays lose it at the conversion). `hall.py`, `linear_response.py` (Eq. 3) and
+`kubo.py` (intrinsic term) add it; `hall.py` and `kubo.py` raise for a projected current in `prepare`.
+Per-k dense scratch within `dense_n_max`, as the dipole term; no k-indexed dense array.
+
+*Tests.*
+
+- `tests/unit/response/test_dipole_curvature.py`, a truncated model: a complete lattice model of $N$
+  orbitals and a periodic isometry $M(\mathbf k) = e^{iK(\mathbf k)}[:, :n]$ define a basis with
+  $H = M^\dagger H_N M$ and $X = iM^\dagger\partial M$; the exact Berry curvature of the states $MU$ comes from
+  the Kubo sum of $\tilde H = MHM^\dagger + \Lambda(1 - MM^\dagger)$ in the complete space, all derivatives
+  analytic. $\Omega^D$ reproduces it to $10^{-8}$ at every k; $\Omega^K$ misses it by more than 1%; the
+  Chern number of an isolated band is the integer of the exact curvature ($3\cdot10^{-8}$ on $32^2$), the
+  Kubo sum gives 0.043. Any periodic $\mathbf d$ keeps the Chern number of $H$ ($10^{-8}$). A conserved spin
+  (two spin blocks) gives $s_n$ times the exact curvature. Also: $O = 1$ through the spin branch equals the
+  charge current; the regularised correction removes exactly the weighted products; the window zeroes the
+  rows outside $W$ and the band limit slices the rows of the correction computed with every state; the
+  diagonal component, the projector and the orbital current.
+- `tests/unit/sparse/test_sparse_dipole_curvature.py`, the Si fixture with a synthetic periodic
+  $\mathbf d(\mathbf k)$ in both pipelines (real Si dipoles keep PT, under which the correction vanishes band
+  by band): $\Delta$ of the dense cache and of the sparse pass at the same k-points (the full spectrum, as
+  the Hall, Kubo and linear-response properties ask), summed over degenerate groups, to $10^{-10}$; the
+  intrinsic term of `kubo_response` dense against sparse ($5\cdot10^{-4}$: the Kubo products alone differ
+  by $10^{-3}$, from the adaptive widths inside degenerate groups, which sparse takes from the dressed
+  velocity); `position_dipole_curl` against the analytic curl; the projector raises in both.
+- The sign of `dHksp` that fixes $c = -U^\dagger(\hat\tau + \mathbf d)U$ is pinned by
+  `tests/unit/hamiltonian/test_velocity_hellmann_feynman.py` (`pksp` $= -\partial E/\partial k$).
+
+*Validation:* `validation/dipole_curvature_2026-12-15/REPORT.md` (MoS2 through the public methods, Fe).
+
+*Decisions (15 Dec 2026).*
+
+- **D1, the default:** `'derivative'` whenever the dipoles are on.
+- **D2, spin currents:** phase 2 implemented with the spin-weighted correction. With the window, option B
+  ($\Delta$ from every PAO state, the window and the band limit on the rows). Option A was announced first
+  and replaced after the validation (above).
+- **D3, the curl:** central differences; the analytic derivative of the Löwdin formula (it needs
+  $\partial^2 S^{1/2}$) if the cost matters.
+
+Not part of 2e: an orbital operator that does not depend on the basis. In MoS2 the atomic $L_z$ of
+`orbital_operator` differs by 20–41% between presets on the same states and causes the preset dependence of
+the windowed OHC with dipoles (+18%), while the sphere $L_z$ of the validation agrees within 2–4% at every
+level (test (e) of the same report). Plan: [basis-independent $L_z$](orbital-operator-plan.md).
+
 ## Step 3: deprecations (planned)
 
 - `linear_response`: a `FutureWarning` that names the `kubo_response` term of each `(response, flags)`
@@ -244,6 +410,18 @@ Step 2a (as done):
 5. Validation: the default against HEAD (byte identity); the κ scan of MoS2 and Pt with the window
    against the independent sums of `validation/projection_window_2026-12-15/`.
 6. Docs: this page, [Kubo–Bastin](kubo-bastin.md) ("Band sums stop at the projectability shift").
+
+Step 2e (as done):
+1. `position_dipole_curl` (central differences of the tables) and `position_dipole_geometry` (the cache of
+   the local k-points); the table parameters stored by `position_dipole_correction`.
+2. `position_pair_k`, `position_curvature_k`, `position_curvature` and the kernel
+   `position_curvature_correction`; the truncated model, the identity test and the conserved spin.
+3. Routes: `do_Hall` (charge and spin currents), `linear_response_eqn3`, `kubo_bastin` (intrinsic); the
+   `dipole_curvature` setting in `gradient_and_momenta`.
+4. Sparse side (`hall.py`, `linear_response.py`, `kubo.py`, `SparseEngine.gradient_and_momenta`,
+   `position_curvature_at`, `kp.position_dipoles`) and the Si parity test; `test_sparse_dispatch.py`.
+5. Validation (MoS2, Fe); no `CHANGED` entries (no reference uses dipoles with a geometric route); docs:
+   this page, [position dipoles](position-dipoles.md).
 
 Steps 2b–2d and 3: the same sequence (provider or kernel change, sparse side, tests with `CHANGED`
 entries, validation, docs).

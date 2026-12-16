@@ -73,6 +73,15 @@ class _Kubo(MeshProperty):
         if base is not None:
             adhoc = self.data_controller.data_attributes['adhoc_SO']
             self.base = self.engine.require_operator(base, self.method, adhoc_SO=adhoc)
+        if (
+            self.projector is not None
+            and 'intrinsic' in getattr(self, 'terms', ())
+            and self.engine.dipole_curvature_active(self.observable)
+        ):
+            raise NotImplementedError(
+                'sparse %s: the derivative form of the position dipoles has no counterpart for a '
+                "projected current; use gradient_and_momenta(dipole_curvature='kubo')" % self.method
+            )
         return True
 
     def _window_top(self) -> float | None:
@@ -167,6 +176,7 @@ class KuboResponse(_Kubo):
     def on_k(self, kp: KPoint) -> None:
         from ...response import kubo_kernels as kernels
         from ...response.kubo_bastin import occupation_sum
+        from ...response.kubo_operators import states_in_window
 
         nb = self._nbands(kp)
         energies = kp.E[None, :nb]
@@ -183,6 +193,19 @@ class KuboResponse(_Kubo):
                 omega = -kernels.berry_curvature(
                     kp.E[:nb], response, field, self.regulariser, 1.0e-12
                 )
+                correction = self.engine.position_curvature_at(
+                    kp,
+                    self.observable,
+                    indices,
+                    self.regulariser,
+                    1.0e-12,
+                    self.base,
+                    self.projector,
+                    states_in_window(kp.E, self._window_top()),
+                    nb,
+                )
+                if correction is not None:
+                    omega = omega - correction  # omega is minus the curvature
                 local['intrinsic'] += occupation_sum(
                     energies, kp.delta_all[None, :nb], omega[None], self.mu, self.kT, smearing
                 )

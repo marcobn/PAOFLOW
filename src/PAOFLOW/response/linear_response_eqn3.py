@@ -2,7 +2,8 @@ import numpy as np
 from mpi4py import MPI
 import time
 from ..utils.constants import ANGSTROM_AU, ELECTRONVOLT_SI, H_OVER_TPI
-from .linear_response_eqn1 import linear_response_pairs
+from .linear_response_eqn1 import RESPONSE_OBSERVABLES, linear_response_pairs
+from .kubo_operators import position_curvature, term_window_top
 from ..utils.communication import reduce_full
 from ..utils.smearing import intgaussian, intmetpax
 from .kubo_kernels import berry_curvature
@@ -86,6 +87,11 @@ def calc_chi2(data_controller=None, tensor=None):
     # remove the much larger (nk, esize, nspin) array below.
     # ============================================================
 
+    # with position dipoles in the velocity the charge and spin currents take the derivative form
+    # (gradient_and_momenta(dipole_curvature='derivative'), docs/internals/response-engine.md, 2e)
+    observable = RESPONSE_OBSERVABLES[attr['response']]
+    indices = tuple(int(i) for i in tensor)
+    window = term_window_top(data_controller, observable)
     Om_znkaux = np.zeros((nk, nbnd, nspin), dtype=float)
     for ispin in range(nspin):
         for ik in range(nk):
@@ -95,6 +101,11 @@ def calc_chi2(data_controller=None, tensor=None):
                 oper_matrix2[ik, :, :, ispin],
                 deltap,
             )
+            correction = position_curvature(
+                data_controller, observable, indices, ik, ispin, deltap, 1.0e-4, None, window
+            )
+            if correction is not None:
+                Om_znkaux[ik, :, ispin] += correction
     oper_matrix1 = None
     oper_matrix2 = None
 

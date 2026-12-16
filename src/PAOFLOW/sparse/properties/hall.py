@@ -75,6 +75,13 @@ class _BerryHall(MeshProperty):
         from ..operators import projection_operator
 
         self.P = None if self.proj is None else projection_operator(self.data_controller, self.proj)
+        if self.P is not None and self.components:
+            if self.engine.dipole_curvature_active(self._observable(self.components[0])[0]):
+                raise NotImplementedError(
+                    'sparse %s: the derivative form of the position dipoles has no counterpart '
+                    "for a projected current; use gradient_and_momenta(dipole_curvature='kubo')"
+                    % self.method
+                )
         attr['eminH'], attr['emaxH'] = self.engine._clamp_to_projectable(
             self.method, attr['eminH'], attr['emaxH']
         )
@@ -95,6 +102,7 @@ class _BerryHall(MeshProperty):
 
     def on_k(self, kp: KPoint) -> None:
         from ...response.do_Hall import (
+            BERRY_CUTOFF,
             berry_curvature_k,
             berry_occupation_sum,
             occupations,
@@ -123,6 +131,11 @@ class _BerryHall(MeshProperty):
                 inside_window=inside,
             )
             Om_n = berry_curvature_k(kp.E, jk, pk, attr['deltaH'])
+            correction = self.engine.position_curvature_at(
+                kp, observable, indices, attr['deltaH'], BERRY_CUTOFF, self.operator, self.P, inside
+            )
+            if correction is not None:
+                Om_n = Om_n + correction
             self._om[component][(kp.ispin, kp.ik)] = berry_occupation_sum(
                 E, widths, Om_n[None], self.ene, attr['smearing']
             )[0]

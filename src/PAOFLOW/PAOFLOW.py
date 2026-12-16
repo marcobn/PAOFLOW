@@ -3358,6 +3358,7 @@ class PAOFLOW:
         nonlocal_velocity_sign=None,
         position_dipoles=None,
         position_dipole_level='full',
+        dipole_curvature='derivative',
     ):
         """
         Calculate the gradient of the k-space Hamiltonian and momentum operator.
@@ -3377,6 +3378,18 @@ class PAOFLOW:
           ``True`` raises instead.
           position_dipole_level (str): ``'full'`` (Löwdin-orthogonalised basis)
           or ``'intra-atomic'`` (on-site blocks only).
+          dipole_curvature (str): with the dipoles on, the form of the Berry
+          curvature of the charge and spin currents (:meth:`anomalous_Hall`,
+          :meth:`spin_Hall`, ``linear_response('ahc'/'shc')``, the intrinsic term
+          of :meth:`kubo_response`).  ``'derivative'`` (default): the products of
+          the dipoles over the PAO states are replaced by the k-derivative of
+          ``d(k)`` (Wang, Yates, Souza and Vanderbilt, PRB 74, 195118 (2006)),
+          which keeps the curvature of the eigenvectors and an integer Chern
+          number; exact for the charge current and for a conserved spin.
+          ``'kubo'``: the Kubo products of the dipole velocity, whose truncation
+          to the PAO space breaks that integer (the form before 15 Dec 2026).
+          No effect without dipoles, on the orbital current, the orbital moment
+          and the optical responses (docs/internals/response-engine.md, step 2e).
           nonlocal_velocity, nonlocal_velocity_inject, nonlocal_velocity_sign:
           the non-local pseudopotential velocity correction was removed in
           October 2026 (it double counted ``V_NL``, already inside the PAO
@@ -3390,9 +3403,17 @@ class PAOFLOW:
 
         from .hamiltonian.do_gradient import do_gradient
         from .hamiltonian.do_momentum import do_momentum
+        from .hamiltonian.position_dipoles import drop_position_dipole_geometry
+        from .response.kubo_operators import DIPOLE_CURVATURE_FORMS
         from .utils.communication import gather_scatter
 
         arrays, attr = self.data_controller.data_dicts()
+        if dipole_curvature not in DIPOLE_CURVATURE_FORMS:
+            raise ValueError(
+                f'dipole_curvature must be one of {DIPOLE_CURVATURE_FORMS}, got {dipole_curvature!r}'
+            )
+        attr['dipole_curvature'] = dipole_curvature
+        drop_position_dipole_geometry(arrays)
 
         try:
             snktot, nawf, _, nspin = arrays['Hksp'].shape
@@ -3529,7 +3550,10 @@ class PAOFLOW:
         bool
             Whether the dipoles were built (and injected). Modifies ``arrays['dHksp']`` in
             place; caches the tables under ``'_PD_tables'`` / ``'_PD_on_site'`` and the PAO
-            catalog under ``'_NL_pao_catalog'``.
+            catalog under ``'_NL_pao_catalog'``. When injected, also stores the table
+            parameters (``'_PD_params'``, from which the geometric terms rebuild
+            :math:`\mathbf d(\mathbf k)` and its curl for the derivative form, see
+            :meth:`gradient_and_momenta`) and sets ``attr['velocity_dipoles']``.
 
         Notes
         -----
@@ -3545,11 +3569,13 @@ class PAOFLOW:
         import numpy as np
 
         from .hamiltonian.position_dipoles import (
+            drop_position_dipole_geometry,
             inject_dipole_velocity_into_dHksp,
             position_dipoles_on_grid,
         )
 
         arry, attr = self.data_controller.data_dicts()
+        drop_position_dipole_geometry(arry)
         try:
             if 'E_k' not in arry or 'v_k' not in arry:
                 raise RuntimeError('position_dipole_correction needs pao_eigh before it.')
@@ -3602,6 +3628,9 @@ class PAOFLOW:
         try:
             if inject:
                 inject_dipole_velocity_into_dHksp(arry['dHksp'], arry['E_k'], arry['v_k'], local)
+                # the derivative form of the geometric terms rebuilds d(k) with these tables
+                arry['_PD_params'] = dict(level=level, q_max=q_max, n_q=n_q, pao_tol=pao_tol)
+                attr['velocity_dipoles'] = True
         except Exception as e:
             self.report_exception('position_dipole_correction')
             if attr.get('abort_on_exception', True):
