@@ -932,6 +932,28 @@ def augmentation_kspace(
     return dS, dS_grad, dX
 
 
+def relativistic_parity(pao_catalog) -> NDArray[np.float64]:
+    r""":math:`(-1)^l` of every orbital of the relativistic :math:`(j, m_j)` basis.
+
+    Parameters
+    ----------
+    pao_catalog : PAOCatalog
+
+    Returns
+    -------
+    ndarray, shape ``(2 nawf,)``
+        The phase between the scalar tables rotated to :math:`(j, m_j)` and the orbitals of the
+        relativistic ``HRs`` (``assign_jm`` order), as :func:`relativistic_dipoles` applies it.
+    """
+    from .nonlocal_velocity import _pao_jm_channel_info
+
+    parity = np.ones(2 * pao_catalog.total_nlm)
+    for site in pao_catalog.sites:
+        for l_p, _col0, n_m, rel_col0 in _pao_jm_channel_info(site):
+            parity[rel_col0 : rel_col0 + 2 * n_m] = (-1.0) ** l_p
+    return parity
+
+
 def relativistic_dipoles(dipole: NDArray[np.complex128], pao_catalog) -> NDArray[np.complex128]:
     r"""Scalar PAO dipoles (no orbital signs) in the relativistic :math:`(j, m_j)` basis of a spin-orbit run.
 
@@ -949,13 +971,9 @@ def relativistic_dipoles(dipole: NDArray[np.complex128], pao_catalog) -> NDArray
         inside the shell transform) and :math:`(-1)^l` per channel on both indices: the basis of
         the relativistic ``HRs`` (``assign_jm`` order).
     """
-    from .nonlocal_velocity import _pao_jm_channel_info, scalar_to_jm_matrix
+    from .nonlocal_velocity import scalar_to_jm_matrix
 
-    n_rel = 2 * pao_catalog.total_nlm
-    parity = np.ones(n_rel)
-    for site in pao_catalog.sites:
-        for l_p, _col0, n_m, rel_col0 in _pao_jm_channel_info(site):
-            parity[rel_col0 : rel_col0 + 2 * n_m] = (-1.0) ** l_p
+    parity = relativistic_parity(pao_catalog)
     rotated = np.stack(
         [scalar_to_jm_matrix(dipole[:, alpha], pao_catalog) for alpha in range(3)], axis=1
     )

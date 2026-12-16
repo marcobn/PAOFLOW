@@ -3763,28 +3763,97 @@ class PAOFLOW:
         self.report_module_time('Adaptive Smearing')
 
     @sparse_override
-    def dos(self, do_dos=True, do_pdos=True, delta=0.01, emin=-10.0, emax=2.0, ne=1000):
-        """
-        Calculate the Density of States and Projected Density of States
-          If Adaptive Smearing has been performed, the Adaptive DoS will be calculated
+    def dos(
+        self,
+        do_dos: bool = True,
+        do_pdos: bool = True,
+        delta: float = 0.01,
+        emin: float = -10.0,
+        emax: float = 2.0,
+        ne: int = 1000,
+        pdos_method: str = 'atomic',
+        radii: dict | None = None,
+        l_max: int = 4,
+    ) -> None:
+        r"""Density of states and projected density of states.
 
-        Arguments:
-            do_dos (bool): Perform Density of States calculation
-            do_pdos (bool): Perform Projected Density of States calculation
-            delta (float): The gaussian width
-            emin (float): The minimum energy in the range to be computed
-            emax (float): The maximum energy in the range to be computed
-            ne (int): The number of points to place in the range [emin,emax]
+        With adaptive smearing (``adaptive_smearing``) the widths are the adaptive ones,
+        otherwise a Gaussian of width ``delta``.
 
-        Returns:
-            None
+        Parameters
+        ----------
+        do_dos : bool, optional
+            Write the density of states, ``dos_<spin>.dat`` (``dosdk`` with adaptive widths).
+        do_pdos : bool, optional
+            Write the projected density of states.
+        delta : float, optional
+            Gaussian width (eV) without adaptive smearing.
+        emin, emax : float, optional
+            Energy range (eV); ``emax`` is clipped to the shift of the non-projectable states.
+        ne : int, optional
+            Number of energies in ``[emin, emax]``.
+        pdos_method : {'atomic', 'sphere'}, optional
+            ``'atomic'``: the weight of every Löwdin orbital, ``<atom>_<orbital>_pdos_<spin>.dat``
+            and ``pdos_sum_<spin>.dat``. ``'sphere'``: the charge of the states inside a sphere
+            about every atom, resolved by angular momentum ``l``, as in all-electron codes:
+            ``<atom>_<l>_sphere_pdos_<spin>.dat``, ``interstitial_sphere_pdos_<spin>.dat`` (the
+            rest, outside the spheres and ``l > l_max`` inside) and ``sphere_pdos_sum_<spin>.dat``
+            (``pdosdk`` in the names with adaptive widths). It does not depend on the basis; the
+            atomic weights do, with diffuse shells (Notes).
+        radii : dict, optional
+            ``{species: radius}`` in bohr for ``pdos_method='sphere'``; the species not given take
+            half the distance to the nearest neighbour, so that the spheres do not overlap.
+        l_max : int, optional
+            Largest ``l`` of the sphere PDOS (0 to 7).
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            For a ``pdos_method`` other than ``'atomic'`` and ``'sphere'``.
+
+        Notes
+        -----
+        The atomic PDOS of state :math:`n\mathbf k` on orbital :math:`i` is :math:`|v_{in}|^2`,
+        its weight on the Löwdin orbital. With diffuse shells the Löwdin orbitals share the
+        overlap charge of the bonds: in Si with an spd basis the 3D orbitals take 27% of the
+        valence norm, against 2% of d character inside the spheres
+        (``validation/orbital_sphere_operator_2026-12-15``). The sphere PDOS projects the states
+        themselves,
+
+        .. math::
+
+            g_{al}(E) = \frac{1}{N_k}\sum_{n\mathbf k} \sum_{M}\int_0^{R_a} r^2 dr\,
+                |\psi_{n\mathbf k; a,lM}(r)|^2\,\delta(E - \varepsilon_{n\mathbf k}),
+
+        from the one-centre expansions of the orbitals about every atom
+        (:mod:`~PAOFLOW.spectrum.sphere_pdos`; PAW adds the one-centre charge of the partial
+        waves). It needs the radial tables of the PAO basis (internal projections or the UPF
+        orbitals) and the cell of the DFT run (no ``doubling_Hamiltonian``); ultrasoft data
+        without all-electron partial waves and fully relativistic PAW runs raise.
+        Sparse: supported; the sphere PDOS builds :math:`S(\mathbf k)^{-1/2}` per k-point,
+        within ``dense_n_max``.
         """
+        from .spectrum.sphere_pdos import PDOS_METHODS
+
+        if pdos_method not in PDOS_METHODS:
+            raise ValueError(f'pdos_method must be one of {PDOS_METHODS}, got {pdos_method!r}')
         arrays, attr = self.data_controller.data_dicts()
 
         if 'smearing' not in attr:
             attr['smearing'] = None
 
         try:
+            if do_pdos and pdos_method == 'sphere':
+                from .spectrum.sphere_pdos import write_sphere_pdos
+
+                write_sphere_pdos(
+                    self.data_controller, emin, emax, ne, delta, radii=radii, l_max=l_max
+                )
+                do_pdos = False
             if attr['smearing'] is None:
                 if do_dos:
                     from .spectrum.do_dos import do_dos

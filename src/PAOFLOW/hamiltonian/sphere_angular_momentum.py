@@ -484,6 +484,37 @@ def _site_expansion(site, splines, displacement, nodes, l_max) -> NDArray[np.flo
     return out
 
 
+def sphere_bloch_sums(
+    expansions: SphereExpansions, sphere_index: int, k_points_cart: NDArray[np.float64]
+) -> NDArray[np.complex128]:
+    r"""Bloch sums of the one-centre expansions inside one sphere.
+
+    Parameters
+    ----------
+    expansions : SphereExpansions
+    sphere_index : int
+        The sphere (atom).
+    k_points_cart : ndarray, shape ``(nk, 3)``
+        Cartesian inverse bohr (no :math:`2\pi`).
+
+    Returns
+    -------
+    ndarray, shape ``(nk, nawf, (l_max+1)^2, n_r)``, complex
+        :math:`G^a_{j,LM}(\mathbf k; r) = \sum_{\mathbf R} e^{i\mathbf k\cdot\mathbf R}
+        f^{j\mathbf R}_{a,LM}(r)`, the expansion about atom :math:`a` of the Bloch orbital
+        :math:`j`, in the orbital convention of the tables.
+    """
+    k = np.asarray(k_points_cart, dtype=float).reshape(-1, 3)
+    n_r = expansions.weights[sphere_index].size
+    bloch = np.zeros((k.shape[0], expansions.nawf, (expansions.l_max + 1) ** 2, n_r), dtype=complex)
+    for site, deltas, block in expansions.blocks[sphere_index]:
+        start = expansions.basis_offsets[site]
+        stop = start + expansions.orbitals_per_site[site]
+        phases = np.exp(1j * (k @ deltas.T))  # (nk, n_images)
+        bloch[:, start:stop] += np.tensordot(phases, block, axes=(1, 0))
+    return bloch
+
+
 def sphere_angular_momentum_kspace(
     expansions: SphereExpansions,
     k_points_cart: NDArray[np.float64],
@@ -512,15 +543,9 @@ def sphere_angular_momentum_kspace(
     blocks_l = angular_momentum_blocks(l_max)
     out = np.zeros((nk, 3, n, n), dtype=complex)
     theta = np.zeros((nk, n, n), dtype=complex) if with_overlap else None
-    for s, sphere_blocks in enumerate(expansions.blocks):
+    for s in range(len(expansions.blocks)):
         weights = expansions.weights[s]
-        n_r = weights.size
-        bloch = np.zeros((nk, n, (l_max + 1) ** 2, n_r), dtype=complex)
-        for site, deltas, block in sphere_blocks:
-            start = expansions.basis_offsets[site]
-            stop = start + expansions.orbitals_per_site[site]
-            phases = np.exp(1j * (k @ deltas.T))  # (nk, n_images)
-            bloch[:, start:stop] += np.tensordot(phases, block, axes=(1, 0))
+        bloch = sphere_bloch_sums(expansions, s, k)
         weighted = bloch * weights  # w r^2 on the radial axis
         flat = np.conj(bloch).reshape(nk, n, -1)
         if with_overlap:
@@ -568,6 +593,49 @@ def partial_wave_radial_inside(upf, radius: float) -> NDArray[np.float64]:
     return out
 
 
+def partial_wave_charge_blocks(upf, radius: float) -> NDArray[np.float64]:
+    r"""PAW charge inside a sphere by angular momentum, in the projector basis of the dataset.
+
+    Parameters
+    ----------
+    upf : UPF
+        A PAW dataset with ``PP_FULL_WFC`` (:func:`partial_wave_radial_inside`) and the
+        angular momentum ``l`` of every projector in ``beta``.
+    radius : float
+        Sphere radius (bohr).
+
+    Returns
+    -------
+    ndarray, shape ``(l_top + 1, np, np)``
+        Block :math:`l`: :math:`\delta_{l_il}\,\delta_{l_jl}\,\delta_{m_im_j}
+        \int_0^{R}(u_iu_j - \tilde u_i\tilde u_j)\,dr`, with :math:`l_{\rm top}` the largest
+        projector :math:`l` and :math:`np = \sum_i (2l_i + 1)` in the order of ``beta`` and of
+        :math:`m` within each projector (the order of ``q_blocks``).
+
+    Notes
+    -----
+    The charge of a state :math:`|\psi\rangle` inside the sphere in the channel :math:`l` is
+    the pseudo part plus
+
+    .. math::
+
+        \Delta Q_l = \sum_{ij} \langle\psi|\tilde p_i\rangle\,\delta_{l_il}\delta_{l_jl}
+            \delta_{m_im_j}\int_0^{R}(u_iu_j - \tilde u_i\tilde u_j)\,dr\,
+            \langle\tilde p_j|\psi\rangle .
+    """
+    radial = partial_wave_radial_inside(upf, radius)
+    ls = [int(b['l']) for b in upf.beta]
+    offsets = np.concatenate([[0], np.cumsum([2 * l + 1 for l in ls])]).astype(int)
+    out = np.zeros((max(ls) + 1, offsets[-1], offsets[-1]))
+    for i, l_i in enumerate(ls):
+        for j, l_j in enumerate(ls):
+            if l_i == l_j:
+                out[l_i, offsets[i] : offsets[i + 1], offsets[j] : offsets[j + 1]] = radial[
+                    i, j
+                ] * np.eye(2 * l_i + 1)
+    return out
+
+
 @dataclass
 class SphereAugmentation:
     r"""PAW one-centre terms of the sphere operator.
@@ -581,14 +649,23 @@ class SphereAugmentation:
         Per augmented atom, ``(3, np_a, np_a)``: :math:`\delta_{l_il_j}\,
         \langle Y_{lm}|\mathbf L|Y_{lm'}\rangle\int_0^{R_a}(u_iu_j - \tilde u_i\tilde u_j)\,dr`,
         in the projector order of ``q_blocks``.
+    charge_blocks : list of ndarray
+        Per augmented atom, :func:`partial_wave_charge_blocks`: the PAW charge inside the sphere
+        by angular momentum (the sphere PDOS).
     """
 
     projectors: object
     angular_blocks: list
+    charge_blocks: list
 
 
 def build_sphere_augmentation(
-    data_controller, pao_catalog: PAOCatalog, radii: NDArray[np.float64], **table_params
+    data_controller,
+    pao_catalog: PAOCatalog,
+    radii: NDArray[np.float64],
+    *,
+    caller: str = 'orbital_operator(method="sphere")',
+    **table_params,
 ) -> SphereAugmentation | None:
     r"""The PAW terms of the sphere operator, or ``None`` without augmented species.
 
@@ -599,6 +676,8 @@ def build_sphere_augmentation(
     pao_catalog : PAOCatalog
     radii : ndarray, shape ``(natoms,)``
         Sphere radii (bohr).
+    caller : str, optional
+        The public call, for the messages.
     **table_params
         ``q_max``, ``n_q``, ``pao_tol`` of the projector overlaps.
 
@@ -630,17 +709,17 @@ def build_sphere_augmentation(
     )
     if missing:
         raise NotImplementedError(
-            'orbital_operator(method="sphere"): %s carry no all-electron partial waves '
-            '(ultrasoft data); the angular momentum inside the spheres needs PAW datasets with '
-            'PP_FULL_WFC or norm-conserving pseudopotentials' % missing
+            '%s: %s carry no all-electron partial waves (ultrasoft data); the states inside the '
+            'spheres need PAW datasets with PP_FULL_WFC or norm-conserving pseudopotentials'
+            % (caller, missing)
         )
     if attributes.get('dftSO', False) and not attributes.get('adhoc_SO', False):
         raise NotImplementedError(
-            'orbital_operator(method="sphere") with spin-orbit coupling and PAW datasets: the '
-            'one-centre term has no spinor version (norm-conserving pseudopotentials only)'
+            '%s with spin-orbit coupling and PAW datasets: the one-centre term has no spinor '
+            'version (norm-conserving pseudopotentials only)' % caller
         )
     projectors = build_projector_augmentation(data_controller, pao_catalog, **table_params)
-    blocks = []
+    blocks, charges = [], []
     for atom in projectors.atoms:
         upf = species_upf[arrays['atoms'][atom]]
         radial = partial_wave_radial_inside(upf, float(radii[atom]))
@@ -653,7 +732,39 @@ def build_sphere_augmentation(
                 if l_i == l_j and l_i > 0:
                     block[:, spans[i], spans[j]] = radial[i, j] * angular_momentum_matrices(l_i)
         blocks.append(block)
-    return SphereAugmentation(projectors=projectors, angular_blocks=blocks)
+        charges.append(partial_wave_charge_blocks(upf, float(radii[atom])))
+    return SphereAugmentation(projectors=projectors, angular_blocks=blocks, charge_blocks=charges)
+
+
+def projector_bloch_sums(
+    projectors, augmented_index: int, k_points_cart: NDArray[np.float64]
+) -> NDArray[np.complex128]:
+    r"""Bloch sums :math:`B^a(\mathbf k) = \langle\tilde p^a|\tilde\varphi(\mathbf k)\rangle` of one augmented atom.
+
+    Parameters
+    ----------
+    projectors : ProjectorAugmentation
+        :func:`~PAOFLOW.hamiltonian.position_dipoles.build_projector_augmentation`.
+    augmented_index : int
+        Position of the atom in ``projectors.atoms``.
+    k_points_cart : ndarray, shape ``(nk, 3)``
+        Cartesian inverse bohr.
+
+    Returns
+    -------
+    ndarray, shape ``(nk, np_a, nawf)``, complex
+        In the projector order of ``q_blocks`` and the orbital convention of the tables.
+    """
+    k = np.asarray(k_points_cart, dtype=float).reshape(-1, 3)
+    nproj = projectors.q_blocks[augmented_index].shape[0]
+    bloch = np.zeros((k.shape[0], nproj, projectors.nawf), dtype=complex)
+    for ja, site, delta, block in projectors.overlaps:
+        if ja != augmented_index:
+            continue
+        start = projectors.basis_offsets[site]
+        stop = start + projectors.orbitals_per_site[site]
+        bloch[:, :, start:stop] += np.exp(1j * (k @ delta))[:, None, None] * block[None]
+    return bloch
 
 
 def augmentation_terms_kspace(
@@ -679,14 +790,7 @@ def augmentation_terms_kspace(
     angular = np.zeros((nk, 3, n, n), dtype=complex)
     overlap = np.zeros((nk, n, n), dtype=complex)
     for ia in range(len(aug.atoms)):
-        nproj = aug.q_blocks[ia].shape[0]
-        bloch = np.zeros((nk, nproj, n), dtype=complex)
-        for ja, site, delta, block in aug.overlaps:
-            if ja != ia:
-                continue
-            start = aug.basis_offsets[site]
-            stop = start + aug.orbitals_per_site[site]
-            bloch[:, :, start:stop] += np.exp(1j * (k @ delta))[:, None, None] * block[None]
+        bloch = projector_bloch_sums(aug, ia, k)
         adjoint = np.conj(np.transpose(bloch, (0, 2, 1)))
         overlap += adjoint @ aug.q_blocks[ia] @ bloch
         for alpha in range(3):
@@ -722,6 +826,7 @@ def build_sphere_operator_setup(
     q_max: float = 20.0,
     n_q: int = 600,
     pao_tol: float = SPHERE_PAO_TOL,
+    caller: str = 'orbital_operator(method="sphere")',
 ) -> SphereOperatorSetup:
     r"""Tables of the sphere operator of a run: overlaps, expansions and PAW terms.
 
@@ -735,6 +840,8 @@ def build_sphere_operator_setup(
         :func:`build_sphere_expansions`.
     q_max, n_q, pao_tol : optional
         Table parameters (:func:`~PAOFLOW.hamiltonian.position_dipoles.build_position_tables`).
+    caller : str, optional
+        The public call, for the messages of :func:`build_sphere_augmentation`.
 
     Returns
     -------
@@ -748,7 +855,13 @@ def build_sphere_operator_setup(
     a_cart = np.asarray(arrays['a_vectors'], dtype=float) * float(attributes['alat'])
     radius_of_atom = sphere_radii(pao_catalog, a_cart, radii)
     augmentation = build_sphere_augmentation(
-        data_controller, pao_catalog, radius_of_atom, q_max=q_max, n_q=n_q, pao_tol=pao_tol
+        data_controller,
+        pao_catalog,
+        radius_of_atom,
+        caller=caller,
+        q_max=q_max,
+        n_q=n_q,
+        pao_tol=pao_tol,
     )
     pairs = enumerate_pao_pairs(pao_catalog, a_cart, pao_tol=pao_tol)
     tables = build_position_tables(pao_catalog, pairs, q_max=q_max, n_q=n_q, include_dipole=False)
@@ -756,6 +869,32 @@ def build_sphere_operator_setup(
         pao_catalog, a_cart, radius_of_atom, l_max=l_max, n_r=n_r, pao_tol=pao_tol
     )
     return SphereOperatorSetup(pao_catalog, tables, expansions, augmentation)
+
+
+def overlap_inverse_sqrt(overlap: NDArray[np.complex128]) -> NDArray[np.complex128]:
+    r""":math:`S(\mathbf k)^{-1/2}` of the PAO overlap, Hermitized first.
+
+    Parameters
+    ----------
+    overlap : ndarray, shape ``(nk, n, n)``, complex
+
+    Returns
+    -------
+    ndarray, shape ``(nk, n, n)``, complex
+
+    Raises
+    ------
+    ValueError
+        If :math:`S(\mathbf k)` is not positive definite.
+    """
+    overlap = 0.5 * (overlap + np.conj(np.transpose(overlap, (0, 2, 1))))
+    values, vectors = np.linalg.eigh(overlap)
+    if values.min() <= 0.0:
+        raise ValueError(
+            'the PAO overlap S(k) is not positive definite (smallest eigenvalue %.3e): linearly '
+            'dependent orbitals' % values.min()
+        )
+    return (vectors / np.sqrt(values)[:, None, :]) @ np.conj(np.transpose(vectors, (0, 2, 1)))
 
 
 def sphere_operator_kspace(
@@ -788,16 +927,7 @@ def sphere_operator_kspace(
         d_angular, d_overlap = augmentation_terms_kspace(setup.augmentation, k)
         angular = angular + d_angular
         overlap = overlap + d_overlap
-    overlap = 0.5 * (overlap + np.conj(np.transpose(overlap, (0, 2, 1))))
-    values, vectors = np.linalg.eigh(overlap)
-    if values.min() <= 0.0:
-        raise ValueError(
-            'the PAO overlap S(k) is not positive definite (smallest eigenvalue %.3e): linearly '
-            'dependent orbitals' % values.min()
-        )
-    inverse_sqrt = (vectors / np.sqrt(values)[:, None, :]) @ np.conj(
-        np.transpose(vectors, (0, 2, 1))
-    )
+    inverse_sqrt = overlap_inverse_sqrt(overlap)
     out = inverse_sqrt[:, None] @ angular @ inverse_sqrt[:, None]
     return 0.5 * (out + np.conj(np.transpose(out, (0, 1, 3, 2))))
 
@@ -835,6 +965,28 @@ def sphere_operator_on_grid(
     return to_paoflow_orbital_basis(operator, setup.pao_catalog, attributes)
 
 
+def local_kgrid(data_controller) -> NDArray[np.float64]:
+    r"""The k-points of ``v_k`` on this rank, Cartesian in units of :math:`2\pi/a`.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        ``arrays['kgrid']`` (the full grid, ``(3, nk)``), ``mpisize`` and ``npool``.
+
+    Returns
+    -------
+    ndarray, shape ``(3, nk_local)``
+        The ``scatter_full`` layout of the eigenvectors.
+    """
+    arrays, attributes = data_controller.data_dicts()
+    kgrid = np.asarray(arrays['kgrid'])
+    if attributes.get('mpisize', 1) > 1:
+        from ..utils.communication import scatter_full_indices
+
+        kgrid = kgrid[:, scatter_full_indices(kgrid.shape[1], attributes['npool'])]
+    return kgrid
+
+
 def orbital_operator_geometry(data_controller) -> NDArray[np.complex128]:
     r"""The sphere operator at the local k-points, built on first use and cached.
 
@@ -862,11 +1014,7 @@ def orbital_operator_geometry(data_controller) -> NDArray[np.complex128]:
         raise RuntimeError(
             "the sphere orbital operator needs orbital_operator(method='sphere') first"
         )
-    kgrid = np.asarray(arrays['kgrid'])
-    if attributes.get('mpisize', 1) > 1:
-        from ..utils.communication import scatter_full_indices
-
-        kgrid = kgrid[:, scatter_full_indices(kgrid.shape[1], attributes['npool'])]
+    kgrid = local_kgrid(data_controller)
     key = (kgrid.shape, float(np.sum(kgrid)), float(np.sum(kgrid**2)))
     if arrays.get('_LS_grid_key') != key or 'orbital_operator_k' not in arrays:
         nk_local = arrays['v_k'].shape[0]

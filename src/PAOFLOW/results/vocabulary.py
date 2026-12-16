@@ -97,6 +97,18 @@ TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
         'Density of states projected on one atomic orbital, per spin channel. ' + FERMI,
         DOS,
     ),
+    'sphere_pdos': (
+        'Density of states projected on the angular momentum l inside the sphere about one '
+        'atom (the one-centre expansion of the states), per spin channel; the channel '
+        'interstitial is the rest of the density of states, outside the spheres and above the '
+        'largest l inside them. It does not depend on the orbital basis. ' + FERMI,
+        DOS,
+    ),
+    'sphere_pdos_sum': (
+        'Density of states inside the atomic spheres: the sphere-projected densities of states '
+        'summed over the atoms and l, per spin channel. ' + FERMI,
+        DOS,
+    ),
     'dos': (
         'Density of states of the PAO Hamiltonian, or the sum of its projections, per spin '
         'channel. ' + FERMI,

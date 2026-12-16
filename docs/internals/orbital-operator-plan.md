@@ -203,6 +203,45 @@ for the dipole gradient.
   MoS2 PAW data, which have one, are fully relativistic.
 - The every-band sums include the filtered states at $\kappa$ and depend on the basis; use the window.
 
+## Sphere-projected PDOS
+
+`dos(pdos_method='sphere', radii=None, l_max=4)` (`spectrum/sphere_pdos.py`, 16 Dec 2026) uses the same
+tables for the density of states. The weight of state $n\mathbf k$ in sphere $a$ and channel $l$ is
+
+$$
+w_{al,n\mathbf k} = \sum_\sigma\sum_M \sum_r w_r \Big|\sum_j G^a_{j,lM}(r)\,C_{\sigma,jn}\Big|^2
+  + \sum_\sigma (B^aC_\sigma)^\dagger_n\,\Delta Q^a_l\,(B^aC_\sigma)_n ,
+\qquad C_\sigma = S^{-1/2}X_\sigma ,
+$$
+
+with $X_\sigma$ the eigenvector on the orbitals of the tables (orbital signs; the $[\uparrow;\downarrow]$
+blocks of ad-hoc spin-orbit; $W^\dagger\Pi v$ split by spin in fully relativistic runs, with $W$ the
+$(j, m_j)$ unitary, `scalar_to_jm_unitary`) and $\Delta Q^a_l$ the PAW charge of the partial waves of
+channel $l$ inside the sphere (`partial_wave_charge_blocks`). The amplitudes are contracted directly, so
+no $(n_{\rm awf}, n_{\rm awf})$ projector per channel is built.
+
+- Files: `<atom>_<l>_sphere_pdos[dk]_<spin>.dat` per atom and $l \le l_{\max}$,
+  `interstitial_sphere_pdos[dk]_<spin>.dat` ($1 - \sum_{al} w$: outside the spheres and $l > l_{\max}$
+  inside), `sphere_pdos[dk]_sum_<spin>.dat`. Catalogue terms `sphere_pdos` and `sphere_pdos_sum`.
+- States: the `bnd` bands of the total DOS, so channels plus interstitial give `dos[dk]_<spin>.dat` on the
+  same grid. Like the atomic PDOS, `emax` is clipped at the shift; the adaptive DOS is not.
+- Sparse: `SpherePdosAccumulator` streams the weights of the window states per k-point;
+  $S(\mathbf k)^{-1/2}$ is the dense per-k scratch, within `dense_n_max`. The numerically zero widths take
+  the grid spacing (`resolvable_widths`), as in the dense PDOS.
+
+Validation (`validation/orbital_sphere_operator_2026-12-15`, `sphere_pdos_library.py`):
+
+- Si, spd and spd+ bases: the valence weights by $l$ equal those of the independent script
+  `si_pdos_partition.py` to $10^{-16}$ (spd: s 0.2387, p 0.3105, d 0.0181). The atomic (Löwdin) PDOS puts
+  27% (spd) and 23% (spd+) of the valence on the 3D orbitals.
+- Dense against sparse on Si with the real tables: $3\times10^{-9}$ of the largest value.
+- Channels plus interstitial against the DOS: $10^{-15}$ (Si), $4\times10^{-16}$ (GaAs PAW),
+  $3\times10^{-16}$ (MoS2 NC fully relativistic, spinor path).
+- PAW: the Ga 3d semicore bands of GaAs are 98% inside the Ga sphere with the one-centre charge, 20%
+  without it.
+- Cost of the sphere PDOS on 8 ranks: 2.8 s (Si, $18^3$), 4.9 s (GaAs PAW, $16^3$), 4.0 s (MoS2,
+  $15 \times 15$); the sparse Si run 14 s.
+
 ## Decisions
 
 1. Route B (real-space one-centre expansions), not the plane waves of route A.
