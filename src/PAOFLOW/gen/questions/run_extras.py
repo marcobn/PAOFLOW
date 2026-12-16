@@ -36,6 +36,7 @@ from collections.abc import Callable
 
 from .common import save_summary
 from .model import Answers, Context, Note, Question
+from .orbital_currents import doubling_conflict
 
 SITE_BANDS = 'Site-projected bands'
 JDOS = 'Joint density of states'
@@ -467,8 +468,9 @@ RUN_EXTRA_ITEMS = (
     ),
     Question(
         'doubling', 'Supercell doubling nx ny nz (2**n cells along each vector)', default='0 0 0',
-        parse=int_triplet, when=_chosen('hamiltonian_changes'), label='Doubling',
-        section=HAMILTONIAN, doc='PAOFLOW.PAOFLOW.PAOFLOW.doubling_Hamiltonian:nx',
+        parse=int_triplet, when=_chosen('hamiltonian_changes'), validate=doubling_conflict,
+        label='Doubling', section=HAMILTONIAN,
+        doc='PAOFLOW.PAOFLOW.PAOFLOW.doubling_Hamiltonian:nx',
     ),
     Note(
         '  Restart: the first run writes paoflow_dump_<rank>.json after the gradients; the next '

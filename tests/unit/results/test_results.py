@@ -499,3 +499,28 @@ def test_inputs_of_a_calculation_are_listed(tmp_path):
     )
     record = [ref for ref in discover(str(tmp_path)) if ref.kind == 'manifest'][0]
     assert not load(record, str(tmp_path), {}).notes
+
+
+def test_sphere_pdos_groups_by_atom_and_l_against_the_dos(tmp_path):
+    energy = np.linspace(-5.0, 5.0, 21)
+    bump = np.exp(-(energy**2))
+    channels = {'Mo1_d': 3.0, 'Mo1_p': 0.5, 'S1_p': 1.0, 'S2_p': 1.0, 'S1_s': 0.2, 'S2_s': 0.2}
+    for label, weight in channels.items():
+        np.savetxt(
+            tmp_path / f'{label}_sphere_pdosdk_0.dat', np.column_stack([energy, weight * bump])
+        )
+    np.savetxt(tmp_path / 'interstitial_sphere_pdosdk_0.dat', np.column_stack([energy, bump]))
+    np.savetxt(tmp_path / 'sphere_pdosdk_sum_0.dat', np.column_stack([energy, 5.9 * bump]))
+    np.savetxt(tmp_path / 'dosdk_0.dat', np.column_stack([energy, 6.9 * bump]))
+    np.savetxt(tmp_path / 'pdosdk_sum_0.dat', np.column_stack([energy, 99.0 * bump]))
+    kinds, _ = _by_kind(tmp_path)
+    ref = kinds['sphere_pdos'][0]
+    dataset = load(ref, str(tmp_path))
+    assert dataset.options['group']['choices'] == ['element and l', 'element', 'site', 'channel']
+    series = {s.name: s.y for s in dataset.series}
+    assert set(series) == {'Mo d', 'Mo p', 'S p', 'S s', 'interstitial', 'total'}
+    # the total is the DOS (spheres + interstitial), not the Löwdin sum of the atomic PDOS
+    parts = sum(y for name, y in series.items() if name != 'total')
+    assert np.allclose(parts, series['total'])
+    by_site = {s.name for s in load(ref, str(tmp_path), {'group': 'site'}).series}
+    assert by_site == {'Mo1', 'S1', 'S2', 'interstitial', 'total'}

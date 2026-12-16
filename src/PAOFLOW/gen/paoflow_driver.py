@@ -40,6 +40,7 @@ import re
 import sys
 from pathlib import Path
 
+from .questions import orbital_currents as oc
 from .questions import orbital_magnetization as om
 from .questions.orbital_magnetization import MENU_ENTRY as OM_MENU_ENTRY
 from .questions.run_extras import EXTRA_PROPERTY_MENU
@@ -683,7 +684,7 @@ def _nonlinear_call_lines(cfg):
     return lines
 
 
-def build_run_script(cfg):
+def build_run_script(cfg: dict) -> str:
     """Assemble a full property-run main.py from the collected config."""
     props = cfg['properties']
     separate = ('optical', 'emissivity', 'nonlinear', 'spin_susceptibility', 'doped_transport')
@@ -691,6 +692,8 @@ def build_run_script(cfg):
     has_separate_om = om.separate_run(cfg)
     if has_separate_om:
         separate += ('orbital_magnetization',)
+    # the window of the filtered states would change the other responses of run_properties()
+    has_separate_orbital = oc.separate_run(cfg)
     standard_props = [p for p in props if p not in separate and p not in RUN_MODIFIERS]
     has_doped = 'doped_transport' in props
     has_optical = 'optical' in props or 'emissivity' in props
@@ -758,6 +761,7 @@ def build_run_script(cfg):
         lines.extend(_spin_response_parts(cfg)[0])
     if has_om:
         lines.extend(om.constant_lines(cfg))
+    lines.extend(oc.constant_lines(cfg))
 
     # ---- basis generation --------------------------------------------- #
     lines.append(BASIS_GEN_BLOCK)
@@ -782,7 +786,7 @@ def build_run_script(cfg):
         body.append('')
         body.extend(_projection_lines(cfg, configuration='STD_BASIS'))
         body.append('    p.projectability(pthr=PTHR, k_weights=True)')
-        body.append('    p.pao_hamiltonian()')
+        body.append('    p.pao_hamiltonian()' if has_separate_orbital else oc.hamiltonian_line(cfg))
         body.append('')
         body.extend(topology_search_lines(cfg))
         body.extend(_emit_standard_properties(standard_props, needs_spin, cfg))
@@ -853,6 +857,17 @@ def build_run_script(cfg):
     if has_spin_response:
         lines.extend(_spin_response_parts(cfg)[1])
 
+    # ---- orbital currents with the window (own instance) --------------- #
+    if has_separate_orbital:
+        lines.extend(
+            oc.separate_run_lines(
+                _projection_lines(cfg, configuration='STD_BASIS'),
+                _interpolation_argument(cfg),
+                _orbital_current_calls(cfg),
+                cfg,
+            )
+        )
+
     # ---- orbital magnetization without dipoles (own instance) ----------- #
     if has_separate_om:
         lines.extend(
@@ -888,6 +903,8 @@ def build_run_script(cfg):
         lines.append('    run_nonlinear()')
     if has_spin_response:
         lines.append('    run_spin_response()')
+    if has_separate_orbital:
+        lines.append('    run_orbital_currents()')
     if has_separate_om:
         lines.append('    run_orbital_magnetization()')
     if has_doped:
@@ -967,7 +984,40 @@ def _interpolation_argument(cfg):
     return '' if route == 'standard' else ', interpolation=%r' % route
 
 
-def _emit_standard_properties(props, needs_spin, cfg):
+def _orbital_hall_lines() -> list[str]:
+    """The ``p.orbital_Hall(...)`` line of ``main.py``.
+
+    Returns
+    -------
+    list of str
+        One line: the L_z current along x for a field along y.
+    """
+    return [
+        # The orbital (L) operator is built inside orbital_Hall from the PAO shells (or by
+        # orbital_operator before it); [[0, 1, 2]] is sigma^{L_z}_{xy}, as for the spin Hall.
+        '    p.orbital_Hall(emin=EMIN, emax=EMAX, o_tensor=[[0, 1, 2]])',
+    ]
+
+
+def _orbital_current_calls(cfg: dict) -> list[str]:
+    """The orbital-current calls of ``run_orbital_currents()``: orbital Hall, orbital Kubo.
+
+    Parameters
+    ----------
+    cfg : dict
+        Run configuration.
+
+    Returns
+    -------
+    list of str
+    """
+    calls = _orbital_hall_lines() if 'orbital_Hall' in cfg['properties'] else []
+    if oc.orbital_kubo(cfg):
+        calls += _linear_response_lines(cfg)
+    return calls
+
+
+def _emit_standard_properties(props: list[str], needs_spin: bool, cfg: dict) -> list[str]:
     """Emit the ordered PAOFLOW calls for the chosen standard properties."""
     body = []
     selected = set(props)
@@ -1030,10 +1080,13 @@ def _emit_standard_properties(props, needs_spin, cfg):
     else:
         body.append('    p.gradient_and_momenta()')
     body.append('    p.adaptive_smearing()')
+    separate_orbital = oc.separate_run(cfg)
+    if not separate_orbital:
+        body.extend(oc.operator_lines(cfg))
     mesh_start = len(body)
 
     if 'dos' in selected:
-        body.append('    p.dos(do_dos=True, do_pdos=DO_PDOS, emin=EMIN, emax=EMAX, ne=NE)')
+        body.extend(oc.pdos_lines(cfg))
     if 'spin_Hall' in selected:
         # Do not pre-build the spin operator here: spin_Hall builds it
         # internally with the correct do_spin_orbit flag from the DFT data.
@@ -1043,13 +1096,11 @@ def _emit_standard_properties(props, needs_spin, cfg):
             )
         else:
             body.append('    p.spin_Hall(emin=EMIN, emax=EMAX, s_tensor=[[0, 1, 2]])')
-    if 'orbital_Hall' in selected:
-        # The orbital (L) operator is built inside orbital_Hall from the PAO shells;
-        # [[0, 1, 2]] is sigma^{L_z}_{xy}, the counterpart of the spin Hall element.
-        body.append('    p.orbital_Hall(emin=EMIN, emax=EMAX, o_tensor=[[0, 1, 2]])')
+    if 'orbital_Hall' in selected and not separate_orbital:
+        body.extend(_orbital_hall_lines())
     if 'anomalous_Hall' in selected:
         body.append('    p.anomalous_Hall(do_ac=True, emin=EMIN, emax=EMAX, a_tensor=[[0, 1]])')
-    if 'linear_response' in selected:
+    if 'linear_response' in selected and not (separate_orbital and oc.orbital_kubo(cfg)):
         body.extend(_linear_response_lines(cfg))
     if 'transport' in selected:
         body.append('    p.transport(tmin=TMIN, tmax=TMAX, nt=NT, emin=EMIN, emax=EMAX,')
@@ -2054,6 +2105,77 @@ def _overlay_bands_dos(band_files, dos_files, labels, sym_file, title):
 '''
 
 
+#: ``_pdos_groups`` of plot.py (written with the projected DOS): the PDOS files of the first
+#: spin channel grouped by atom and shell (Löwdin orbitals) or by atom and l (atomic spheres).
+PDOS_GROUPS_HELPER = r'''def _pdos_groups(kind):
+    """PDOS files of the first spin channel, grouped for pplt.plot_pdos.
+
+    kind 'atomic': the Löwdin orbitals summed over m, by atom and shell (Si1 3p).
+    kind 'sphere': the atomic spheres by atom and l (Si1 p), and the interstitial;
+    the channels below 2% of the largest are left out. Beyond 8 groups the 7 largest
+    are kept and the rest summed in 'other'.
+    Returns (files, labels, psum_inds, y_lim); files is empty without data.
+    """
+    import re
+    import numpy as np
+
+    names = sorted(
+        os.path.basename(f) for f in glob.glob(os.path.join(OUTPUTDIR, '*pdos*_0.dat'))
+    )
+    adaptive = any('pdosdk' in name for name in names)
+    groups = {}
+    for name in names:
+        if ('pdosdk' in name) != adaptive or '_sum_' in name:
+            continue
+        if kind == 'sphere':
+            match = re.match(r'^([^_]+?)(?:_([a-z]))?_sphere_pdos(?:dk)?_0\.dat$', name)
+            if match is None:
+                continue
+            key = match.group(1) + (' ' + match.group(2) if match.group(2) else '')
+        else:
+            match = re.match(r'^([^_]+)_(.+?)_pdos(?:dk)?_0\.dat$', name)
+            if match is None or '_sphere_' in name:
+                continue
+            orbital = match.group(2)
+            shell = orbital[:2] if re.match(r'\d[a-z]', orbital) else orbital
+            key = match.group(1) + ' ' + shell
+        groups.setdefault(key, []).append(os.path.join(OUTPUTDIR, name))
+    if not groups:
+        return [], [], [], None
+    data = {f: np.loadtxt(f) for members in groups.values() for f in members}
+    energy = next(iter(data.values()))[:, 0]
+    mask = (energy >= EMIN) & (energy <= EMAX)
+    if not mask.any():
+        mask = np.ones_like(energy, dtype=bool)
+
+    def peak(members):
+        return float(np.max(np.abs(sum(data[f][:, 1] for f in members)[mask])))
+
+    peaks = {key: peak(members) for key, members in groups.items()}
+    if kind == 'sphere':
+        top = max(peaks.values())
+        groups = {key: files for key, files in groups.items() if peaks[key] >= 0.02 * top}
+    if len(groups) > 8:
+        ranked = sorted(groups, key=lambda key: -peaks[key])
+        rest = ranked[7:]
+        other = [f for key in rest for f in groups[key]]
+        groups = {key: groups[key] for key in sorted(ranked[:7])}
+        groups['other (%d)' % len(rest)] = other
+    files, labels, inds = [], [], []
+    for key, members in groups.items():
+        inds.append(list(range(len(files), len(files) + len(members))))
+        files += members
+        labels.append(key)
+    largest = max(peak(members) for members in groups.values())
+    if YMIN is not None or YMAX is not None:
+        y_lim = _ylim()
+    else:
+        y_lim = (0.0, 1.1 * largest) if largest > 0.0 else None
+    return files, labels, inds, y_lim
+
+'''
+
+
 # Plot-function bodies keyed by an internal id.  Each value is a list of source
 # lines for a ``plot_<id>()`` function in the generated script.
 def _plot_func(name, body_lines):
@@ -2136,7 +2258,7 @@ def _nonlinear_plot_entries(cfg, funcs, menu):
     return funcs, menu
 
 
-def build_plot_script(cfg):
+def build_plot_script(cfg: dict) -> str:
     """Assemble a plot.py that mimics the property selection in *cfg*."""
     props = cfg['properties']
     has_bands = 'bands' in props
@@ -2179,11 +2301,19 @@ def build_plot_script(cfg):
             "    pplt.plot_dos(files[0], title='Density of states', x_lim=_ewin(), y_lim=_dos_mag_lim(files[0]))",
         ]
         if do_pdos:
-            dos_body += [
-                "pdos = _many('*.pdosdk*')",
-                'if pdos:',
-                "    pplt.plot_pdos(pdos, title='Projected DOS', x_lim=_ewin(), y_lim=_dos_mag_lim(pdos))",
-            ]
+            method = cfg.get('pdos_method', 'atomic')
+            for kind, title in (
+                ('atomic', 'Projected DOS'),
+                ('sphere', 'Projected DOS (atomic spheres)'),
+            ):
+                if method in (kind, 'both'):
+                    dos_body += [
+                        'pdos, labels, groups, y_lim = _pdos_groups(%r)' % kind,
+                        'if pdos:',
+                        '    pplt.plot_pdos(pdos, title=%r, x_lim=_ewin(), y_lim=y_lim,' % title,
+                        '                   labels=labels, psum_inds=groups)',
+                    ]
+            funcs += PDOS_GROUPS_HELPER.splitlines()
         funcs += _plot_func('plot_density_of_states', dos_body)
         menu.append(('DOS / projected DOS', 'plot_density_of_states'))
 

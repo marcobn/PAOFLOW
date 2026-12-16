@@ -33,6 +33,8 @@ from PAOFLOW.gen.paoflow_driver import (
     parse_laser_list,
 )
 from PAOFLOW.gen.questions.run import HALL_PROMPT, INTERPOLATION_PROMPT, INTERPOLATION_ROUTES
+from PAOFLOW.gen.questions import orbital_currents as oc
+from PAOFLOW.gen.system_summary import read_save_summary
 from PAOFLOW.gen.sscha_driver import DEFAULT_POPULATIONS
 
 def select_properties():
@@ -128,6 +130,14 @@ def collect_run(common):
         cfg['emax'] = 4.0
         cfg['ne'] = 1000
     cfg['do_pdos'] = ask_yes_no('Projected DOS as well?', True) if 'dos' in props else False
+    # added 16 December 2026 (sphere PDOS and orbital operator, window of the filtered states)
+    summary = read_save_summary(os.path.join(cfg['workdir'], cfg['savedir']))
+    spheres = oc.sphere_obstacle(summary, cfg['spin_orbit'], cfg['projector']) is None
+    cfg['pdos_method'] = (
+        ask_choice(oc.PDOS_METHOD_PROMPT, list(oc.PDOS_METHODS), 'atomic')
+        if cfg['do_pdos'] and spheres
+        else 'atomic'
+    )
     # added 15 November 2026 (Hall and Nernst of the Boltzmann transport; Fourier interpolation)
     cfg['do_hall'] = ask_yes_no(HALL_PROMPT, False) if 'transport' in props else False
     cfg['interpolate'] = ask_yes_no(
@@ -143,6 +153,19 @@ def collect_run(common):
         cfg['interpolation'] = 'standard'
     if 'nonlinear' in props:
         collect_nonlinear(cfg)
+    if 'orbital_Hall' in props:  # added 16 December 2026
+        cfg['orbital_operator'] = (
+            ask_choice(oc.ORBITAL_OPERATOR_PROMPT, list(oc.ORBITAL_OPERATORS), 'atomic')
+            if spheres
+            else 'atomic'
+        )
+        cfg['filtered_states'] = ask_choice(
+            oc.FILTERED_STATES_PROMPT, list(oc.FILTERED_STATES), 'keep'
+        )
+        if cfg['filtered_states'] == 'window':
+            cfg['window_margin'] = ask_float(oc.WINDOW_MARGIN_PROMPT, 0.3)
+            if oc.window_sensitive(cfg):
+                print(oc._separate_note(cfg, None))
     cfg['plot'] = ask_yes_no('Also generate a plotting script (plot.py)?', True)
     return cfg
 

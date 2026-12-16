@@ -248,7 +248,8 @@ The tensor components, spin channels or temperatures of one quantity are the ser
 - **Options** depend on the dataset:
   - the energy window of band plots;
   - the tensor component and the temperatures of transport;
-  - the grouping of the projected DOS (element and ℓ, site, shell, orbital), as lines or as stacked areas;
+  - the grouping of the projected DOS (element and ℓ, site, shell, orbital), as lines or as stacked areas; the
+    sphere PDOS groups by element and ℓ, site or channel, keeps the interstitial and draws the DOS as its total;
   - the quantity of tables that mix units (mobility, Seebeck coefficient, carrier density, ...);
   - the η column of the absorption;
   - the bands, smoothing and zone of a Fermi surface.

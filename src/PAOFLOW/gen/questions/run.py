@@ -5,6 +5,11 @@ from __future__ import annotations
 from .common import COMMON_ITEMS, COMMON_OVERRIDES, assemble_common, from_save
 from .linear_response import assemble_linear_response, linear_response_items
 from .model import Answers, Context, Note, Question, Workflow, gated
+from .orbital_currents import (
+    assemble_orbital_currents,
+    orbital_current_items,
+    pdos_method_question,
+)
 from .orbital_magnetization import assemble_orbital_magnetization, orbital_magnetization_items
 from .run_extras import RUN_EXTRA_ITEMS, SHC_ATOMS, assemble_run_extras, sparse_conflicts
 from .spin_response import assemble_spin_response, spin_response_items
@@ -518,6 +523,7 @@ RUN_ITEMS = (
         when=lambda a, c: 'dos' in _properties(a),
         section=GRIDS,
     ),
+    pdos_method_question(lambda a, c: 'dos' in _properties(a) and bool(a.get('do_pdos')), GRIDS),
     hall_question(lambda a, c: 'transport' in _properties(a), GRIDS),
     Question(
         'interpolate',
@@ -543,6 +549,7 @@ RUN_ITEMS = (
     ),
     *gated(NONLINEAR_ITEMS, lambda a, c: 'nonlinear' in _properties(a)),
     *linear_response_items(lambda a, c: bool(a.get('spin_orbit'))),
+    *orbital_current_items(),
     *spin_response_items(lambda a, c: 'spin_susceptibility' in _properties(a)),
     SHC_ATOMS,
     *RUN_EXTRA_ITEMS,
@@ -666,6 +673,7 @@ def assemble_run_from_common(common: dict, answers: Answers) -> dict:
     else:
         cfg['emin'], cfg['emax'], cfg['ne'] = -8.0, 4.0, 1000
     cfg['do_pdos'] = answers['do_pdos'] if 'dos' in props else False
+    cfg['pdos_method'] = answers.get('pdos_method', 'atomic') if cfg['do_pdos'] else 'atomic'
     cfg['do_hall'] = bool(answers.get('do_hall', False)) if 'transport' in props else False
     cfg['interpolate'] = answers['interpolate']
     cfg['nfft'] = answers['nfft'] if cfg['interpolate'] else 0
@@ -675,6 +683,7 @@ def assemble_run_from_common(common: dict, answers: Answers) -> dict:
         assemble_nonlinear(cfg, answers)
     if 'linear_response' in props:
         assemble_linear_response(cfg, answers, bool(answers['spin_orbit']))
+    assemble_orbital_currents(cfg, answers)
     if 'spin_susceptibility' in props:
         assemble_spin_response(cfg, answers)
     assemble_run_extras(cfg, answers)

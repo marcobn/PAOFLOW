@@ -213,6 +213,41 @@ extras so the other numbers stay: **orbital magnetization** (`orbital_magnetizat
     `Fe1:3D z`);
   - files with a custom `fname` are recognised by their first header line (`HEADER_KINDS`).
 
+Added on 16 December 2026 (`PAOFLOW.gen.questions.orbital_currents`): the PDOS partition and the orbital
+currents. The three questions are under *advanced*, the CLI asks them too, and their defaults are the defaults of
+the API, so a driver generated without them is unchanged.
+- **PDOS partition** (`pdos_method`: atomic, sphere, both; asked with the projected DOS).
+  - `sphere` writes `dos(..., pdos_method='sphere', radii=SPHERE_RADII)`: the charge of every state inside an
+    atomic sphere, by atom and l, and the interstitial, which add up to the DOS.
+  - `both` adds a second call, `dos(do_dos=False, ..., pdos_method='sphere')`, to the atomic one.
+  - `SPHERE_RADII = None` gives every species half its nearest-neighbour distance.
+- **Orbital operator** (`orbital_operator`: atomic, sphere; asked with `orbital_Hall` or an orbital observable of
+  the linear response).
+  - `sphere` writes `orbital_operator(method='sphere', radii=SPHERE_RADII)` after `adaptive_smearing`, before the
+    orbital currents and outside the `sparse.fused()` block.
+  - With ad hoc spin-orbit the call gets `adhoc_SO=bool(ADHOC_SOC)`.
+- **States of the orbital sums** (`filtered_states`: keep, window; with the window, `window_margin`, 0.3 eV).
+  - `window` writes `pao_hamiltonian(filtered_states='window', window_margin=WINDOW_MARGIN)`.
+  - The window is a setting of the instance: it also changes the spin Hall conductivity, the circular dichroism of
+    the anomalous Hall run, the Rashba–Edelstein response and a linear response of another observable.
+  - With one of them in the run, the orbital currents move to `run_orbital_currents()`, their own instance on
+    `STD_BASIS` (a note in the form says so). Otherwise the window goes into `run_properties()`.
+- **When the sphere questions are hidden:**
+  - with `projwfc.x` projections;
+  - with ultrasoft pseudopotentials (no all-electron partial waves);
+  - with PAW datasets and spin-orbit coupling from the save (no spinor version of the one-centre term); ad hoc
+    spin-orbit is fine.
+
+  The save summary gives `ultrasoft` and `paw` for this. A supercell doubling is refused with a sphere route: the
+  spheres are built from the basis of the DFT cell.
+- **plot.py:** "DOS / projected DOS" draws the atomic PDOS grouped by atom and shell (Si1 3p) and the sphere PDOS by
+  atom and l with the interstitial (`_pdos_groups`). Beyond 8 groups the 7 largest are kept and the rest summed in
+  "other". Before this change the panel matched only the PDOS sum.
+- **Results:** the sphere PDOS groups by element and l, element, site or channel; its total is the DOS.
+- **Tests:** `tests/unit/gen/test_orbital_currents.py`; coverage scenarios `orbital_currents_window` and
+  `orbital_kubo_sphere`. `legacy_collect.py` asks the questions where the frozen prompts reach them (dated, as on
+  15 November).
+
 **Workflow H — Landauer** (`landauer`, 15 November 2026; `PAOFLOW.gen.questions.landauer`): bulk transmission or a
 conductor whose first and last atomic layers are the leads, the transverse k mesh, the energy grid, the current
 from the zero-bias transmission and the self-consistent finite-bias current. Since 16 November also the principal
