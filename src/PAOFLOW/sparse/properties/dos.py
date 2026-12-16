@@ -18,10 +18,11 @@ class Dos(MeshProperty):
     """Density of states and projected density of states.
 
     Total DOS: dense ``do_dos_adaptive`` on the stored ``E_k``/``deltakp``.  The PDOS needs the
-    eigenvectors, so :class:`~PAOFLOW.sparse.properties.pdos.PdosAccumulator` streams it (not
-    streaming if ``do_pdos=False``).  ``delta`` is unused: the sparse mesh always has adaptive
-    widths.  A reused pass whose lowest top band is below ``emax`` raises; interior bounds clamp
-    the range; the mesh widths are checked against the window edges afterwards.
+    eigenvectors, so :class:`~PAOFLOW.sparse.properties.pdos.PdosAccumulator` (``pdos_method=
+    'atomic'``) or :class:`~PAOFLOW.sparse.properties.pdos.SpherePdosAccumulator` (``'sphere'``)
+    streams it (not streaming if ``do_pdos=False``).  ``delta`` is unused: the sparse mesh always
+    has adaptive widths.  A reused pass whose lowest top band is below ``emax`` raises; interior
+    bounds clamp the range; the mesh widths are checked against the window edges afterwards.
     """
 
     method = 'dos'
@@ -36,10 +37,18 @@ class Dos(MeshProperty):
         emin: float = -10.0,
         emax: float = 2.0,
         ne: int = 1000,
+        pdos_method: str = 'atomic',
+        radii: dict | None = None,
+        l_max: int = 4,
     ) -> None:
+        from ...spectrum.sphere_pdos import PDOS_METHODS
+
         super().__init__(engine)
+        if pdos_method not in PDOS_METHODS:
+            raise ValueError(f'pdos_method must be one of {PDOS_METHODS}, got {pdos_method!r}')
         self.do_dos = do_dos
         self.do_pdos = do_pdos
+        self.pdos_method, self.radii, self.l_max = pdos_method, radii, l_max
         self.emin, self.emax, self.ne = emin, emax, ne
         self.streaming = bool(do_pdos)
         self._pdos = None
@@ -52,7 +61,13 @@ class Dos(MeshProperty):
 
     def prepare(self) -> bool:
         self.emin, self.emax = self.engine._clamp_to_projectable('dos', self.emin, self.emax)
-        if self.do_pdos:
+        if self.do_pdos and self.pdos_method == 'sphere':
+            from .pdos import SpherePdosAccumulator
+
+            self._pdos = SpherePdosAccumulator(
+                self.engine, self.emin, self.emax, self.ne, self.radii, self.l_max
+            )
+        elif self.do_pdos:
             from .pdos import PdosAccumulator
 
             self._pdos = PdosAccumulator(self.data_controller, self.emin, self.emax, self.ne)

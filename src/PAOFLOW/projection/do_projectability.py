@@ -123,6 +123,45 @@ def build_Pn_distributed(data_controller, k_weights=False):
     return Pn
 
 
+def warn_shift_above_automatic(shift: float | str, first_filtered_band: np.ndarray) -> bool:
+    """Print a warning when a shift given by hand lies above the automatic value.
+
+    Parameters
+    ----------
+    shift : float or str
+        The shift of the run (eV); a value that is not a number is ignored.
+    first_filtered_band : np.ndarray, shape ``(nkpnts, nspin)``
+        Energies of the first band beyond the projectable ones (``my_eigsmat[bnd]``, eV); their
+        minimum is the automatic shift.
+
+    Returns
+    -------
+    bool
+        ``True`` if the warning was printed.
+
+    Notes
+    -----
+    A larger shift does not remove the dependence of the response band sums on it: the
+    filtered states enter them through :math:`v_{nq} = (\\kappa - E_n)\\langle n|\\partial q\\rangle`.
+    It also degrades the gradient, since the error of the Fourier representation of the
+    projector enters :math:`\\partial H` multiplied by the distance between the bands and the
+    shift (``validation/projection_window_2026-12-15/REPORT.md``, Pt).
+    """
+    try:
+        value = float(shift)
+    except (TypeError, ValueError):
+        return False
+    automatic = float(np.amin(first_filtered_band))
+    if not np.isfinite(value) or value <= automatic + 1.0e-3:
+        return False
+    print(
+        'WARNING: shift = %.3f eV lies above the automatic value %.3f eV. A larger shift degrades '
+        'the gradient of the Hamiltonian and does not remove the dependence of the response band '
+        "sums on it; see pao_hamiltonian(filtered_states='window')." % (value, automatic)
+    )
+    return True
+
+
 def do_projectability(data_controller):
     """Determine the number of well-projected bands and the optimal energy shift.
 
@@ -193,6 +232,10 @@ def do_projectability(data_controller):
                 print(warn_txt)
             shift_v = np.amin(arry['my_eigsmat'][maxbnd, :, :])
             attr['shift'] = shift_v if shift == 'auto' else shift
+        else:
+            warn_shift_above_automatic(
+                attr['shift'], arry['my_eigsmat'][min(maxbnd, arry['my_eigsmat'].shape[0] - 1)]
+            )
 
         if attr['verbose']:
             print('# of bands with good projectability > {} = {}'.format(attr['pthr'], bnd))

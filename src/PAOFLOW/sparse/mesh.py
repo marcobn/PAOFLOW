@@ -214,6 +214,20 @@ def _with_dipole_velocity(hk: Any, dhk: Sequence[Any], dipole: np.ndarray) -> li
     return [(dhk[l].toarray() if issparse(dhk[l]) else dhk[l]) - term[l] for l in range(3)]
 
 
+class _CachedDipoles:
+    """``d(k)`` of one k-point, built on the first call and kept: the velocity term
+    (:class:`_DipoleGradient`) and the derivative form of the Berry curvature share it."""
+
+    def __init__(self, build: Callable[[], np.ndarray]) -> None:
+        self._build = build
+        self._value: np.ndarray | None = None
+
+    def __call__(self) -> np.ndarray:
+        if self._value is None:
+            self._value = self._build()
+        return self._value
+
+
 class _DipoleGradient(Sequence):
     """:func:`_with_dipole_velocity` on first use: a consumer that never reads ``dH/dk`` (PDOS)
     does not pay for ``d(k)``, the dominant cost of a base-cell pass with dipoles."""
@@ -547,7 +561,8 @@ def run_mesh(
                 acc[(ispin, ik)] = (E[:bnd], vel, delta)
 
             if dipoles is not None and consumers:
-                kp.dhk = _DipoleGradient(hk, dhk, lambda k=kloc[ik]: dipoles(k))
+                kp.position_dipoles = _CachedDipoles(lambda k=kloc[ik]: dipoles(k))
+                kp.dhk = _DipoleGradient(hk, dhk, kp.position_dipoles)
             for c in consumers:
                 c.activate()
                 c.on_k(kp)

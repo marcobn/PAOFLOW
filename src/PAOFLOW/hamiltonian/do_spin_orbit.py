@@ -22,16 +22,62 @@ import numpy as np
 #     θ̂ = (cosθ cosφ, cosθ sinφ, -sinθ); φ̂ = (-sinφ, cosφ, 0).
 #   * H_UU = +(L·n̂)/2,  H_DD = -(L·n̂)/2,
 #     H_UD = (L·θ̂ - i L·φ̂)/2,  H_DU = H_UD†.
+#   * The orbitals are PAOFLOW's: Quantum ESPRESSO's real harmonics, with the
+#     extra -1 of odd |m| (p_x ∝ -x, p_y ∝ -y; ``pao_orbital_signs``).
+
+#: Signs that turn the tabulated matrices of :func:`_tabulated_angular_momentum_matrices` into
+#: those of PAOFLOW's orbitals, per orbital of a shell in QE's order. The p and d tables are written
+#: for the harmonics without the odd-|m| sign (p_x ∝ +x), so the orbitals of odd |m| change sign;
+#: the f table (Wikipedia's real harmonics) differs from PAOFLOW's f orbitals by the sign of m = 0
+#: alone. Until 16 Dec 2026 the tables were used as they are: L_x and L_y had the opposite sign
+#: (L_z was right), so the ad-hoc L.S was the correct one rotated by pi about z in spin space.
+_PAOFLOW_ORBITAL_SIGNS = {
+    1: (1.0, -1.0, -1.0),
+    2: (1.0, -1.0, -1.0, 1.0, 1.0),
+    3: (-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
+}
 
 
-def _angular_momentum_matrices(l):
+def _angular_momentum_matrices(l: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""On-site :math:`L_x, L_y, L_z` of one shell of PAOFLOW's orbitals.
+
+    Parameters
+    ----------
+    l : int
+        Angular momentum of the shell, 0 to 3.
+
+    Returns
+    -------
+    tuple of ndarray, each of shape ``(2l+1, 2l+1)``, complex
+        Hermitian matrices (units of :math:`\hbar`) in QE's order of the shell (m = 0, then the
+        cos/sin pairs of m = 1..l), for PAOFLOW's orbitals: Quantum ESPRESSO's real harmonics,
+        whose odd-|m| members carry an extra :math:`-1` (``pao_orbital_signs``). They equal the
+        matrices of the two-centre tables,
+        :func:`~PAOFLOW.hamiltonian.orbital_angular_momentum.angular_momentum_matrices`, with
+        those signs on both indices.
+
+    Notes
+    -----
+    The commutator :math:`[L_x, y] = i z` between the on-site :math:`s` and :math:`p_z`, with
+    :math:`p_y \propto -y` and the position dipoles of the same orbitals, requires
+    :math:`\langle p_y|L_x|p_z\rangle = +i`. The ad-hoc spin-orbit Hamiltonian and the scalar
+    ``Lj`` (:func:`~PAOFLOW.topology.j_matrix.build_L_from_orb`) take these matrices.
+    """
+    matrices = _tabulated_angular_momentum_matrices(l)
+    if l == 0:
+        return matrices
+    signs = np.asarray(_PAOFLOW_ORBITAL_SIGNS[l])
+    return tuple(m * signs[:, None] * signs[None, :] for m in matrices)
+
+
+def _tabulated_angular_momentum_matrices(l):
     """Return ``(Lx, Ly, Lz)`` as Hermitian ``(2l+1, 2l+1)`` complex matrices
-    in the QE real-tesseral basis.
+    in the QE real-tesseral order, as tabulated (no orbital signs).
 
     Hardcoded for ``l = 0, 1, 2, 3`` (the only channels exposed by the rest
-    of PAOFLOW's adhoc SOC).  Values are read off the existing
-    ``soc_p_*`` / ``soc_d_*``/``soc_f_*`` kernels so the generic builder is
-    bit-for-bit compatible with them.
+    of PAOFLOW's adhoc SOC). The p and d values were read off the former
+    ``soc_p_*`` / ``soc_d_*`` kernels; :func:`_angular_momentum_matrices` applies
+    the signs of PAOFLOW's orbitals (``_PAOFLOW_ORBITAL_SIGNS``).
     """
     if l == 0:
         z = np.zeros((1, 1), dtype=complex)
@@ -544,36 +590,7 @@ def soc_p_sp(theta, phi, norb):
         Spin-orbit coupling matrix; the p-state block occupies indices 1–3
         (s precedes p in the SP basis).
     """
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-
-    # Spin Up - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[1, 2] = -0.5j * sTheta * sPhi
-    HR_soc[1, 3] = 0.5j * sTheta * cPhi
-    HR_soc[2, 3] = -0.5j * cTheta
-    HR_soc[2, 1] = np.conj(HR_soc[1, 2])
-    HR_soc[3, 1] = np.conj(HR_soc[1, 3])
-    HR_soc[3, 2] = np.conj(HR_soc[2, 3])
-    # Spin Down - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[5:8, 5:8] = -HR_soc[1:4, 1:4]
-    # Spin Up - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[1, 6] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[1, 7] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[2, 7] = 0.5j * sTheta
-    HR_soc[2, 5] = -HR_soc[1, 6]
-    HR_soc[3, 5] = -HR_soc[1, 7]
-    HR_soc[3, 6] = -HR_soc[2, 7]
-    # Spin Down - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[6, 1] = np.conj(HR_soc[1, 6])
-    HR_soc[7, 1] = np.conj(HR_soc[1, 7])
-    HR_soc[5, 2] = np.conj(HR_soc[2, 5])
-    HR_soc[7, 2] = np.conj(HR_soc[2, 7])
-    HR_soc[5, 3] = np.conj(HR_soc[3, 5])
-    HR_soc[6, 3] = np.conj(HR_soc[3, 6])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 1, 1, norb)
 
 
 ################## END PSEUDOPOTENTIAL SP ##############################
@@ -597,36 +614,7 @@ def soc_p_spd(theta, phi, norb):
     np.ndarray, shape ``(2*norb, 2*norb)``, complex
         p-channel spin-orbit coupling matrix in the SPD orbital ordering.
     """
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-
-    # Spin Up - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[1, 2] = -0.5j * sTheta * sPhi
-    HR_soc[1, 3] = 0.5j * sTheta * cPhi
-    HR_soc[2, 3] = -0.5j * cTheta
-    HR_soc[2, 1] = np.conj(HR_soc[1, 2])
-    HR_soc[3, 1] = np.conj(HR_soc[1, 3])
-    HR_soc[3, 2] = np.conj(HR_soc[2, 3])
-    # Spin Down - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[10:13, 10:13] = -HR_soc[1:4, 1:4]
-    # Spin Up - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[1, 11] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[1, 12] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[2, 12] = 0.5j * sTheta
-    HR_soc[2, 10] = -HR_soc[1, 11]
-    HR_soc[3, 10] = -HR_soc[1, 12]
-    HR_soc[3, 11] = -HR_soc[2, 12]
-    # Spin Down - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[11, 1] = np.conj(HR_soc[1, 11])
-    HR_soc[12, 1] = np.conj(HR_soc[1, 12])
-    HR_soc[10, 2] = np.conj(HR_soc[2, 10])
-    HR_soc[12, 2] = np.conj(HR_soc[2, 12])
-    HR_soc[10, 3] = np.conj(HR_soc[3, 10])
-    HR_soc[11, 3] = np.conj(HR_soc[3, 11])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 1, 1, norb)
 
 
 def soc_d_spd(theta, phi, norb):
@@ -678,37 +666,7 @@ def soc_p_sspd(theta, phi, norb):
     -----
     Orbital layout is hardcoded to the s, s*, p, d basis.
     """
-    # Hardcoded to s,p,d. This must change latter.
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-
-    # Spin Up - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[2, 3] = -0.5j * sTheta * sPhi
-    HR_soc[2, 4] = 0.5j * sTheta * cPhi
-    HR_soc[3, 4] = -0.5j * cTheta
-    HR_soc[3, 2] = np.conj(HR_soc[2, 3])
-    HR_soc[4, 2] = np.conj(HR_soc[2, 4])
-    HR_soc[4, 3] = np.conj(HR_soc[3, 4])
-    # Spin Down - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[12:15, 12:15] = -HR_soc[2:5, 2:5]
-    # Spin Up - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[2, 13] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[2, 14] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[3, 14] = 0.5j * sTheta
-    HR_soc[3, 12] = -HR_soc[2, 13]
-    HR_soc[4, 12] = -HR_soc[2, 14]
-    HR_soc[4, 13] = -HR_soc[3, 14]
-    # Spin Down - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[13, 2] = np.conj(HR_soc[2, 13])
-    HR_soc[14, 2] = np.conj(HR_soc[2, 14])
-    HR_soc[12, 3] = np.conj(HR_soc[3, 12])
-    HR_soc[14, 3] = np.conj(HR_soc[3, 14])
-    HR_soc[12, 4] = np.conj(HR_soc[4, 12])
-    HR_soc[13, 4] = np.conj(HR_soc[4, 13])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 1, 2, norb)
 
 
 def soc_d_sspd(theta, phi, norb):
@@ -750,103 +708,12 @@ def soc_p_spds(theta, phi, norb):
     The trailing semicore-s orbital at index 9 is left untouched (the
     SOC operator vanishes on l=0).
     """
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-
-    # Up-Up p block (indices 1..3)
-    HR_soc[1, 2] = -0.5j * sTheta * sPhi
-    HR_soc[1, 3] = 0.5j * sTheta * cPhi
-    HR_soc[2, 3] = -0.5j * cTheta
-    HR_soc[2, 1] = np.conj(HR_soc[1, 2])
-    HR_soc[3, 1] = np.conj(HR_soc[1, 3])
-    HR_soc[3, 2] = np.conj(HR_soc[2, 3])
-    # Down-Down p block (indices 1+norb .. 3+norb)
-    d1, d2, d3 = 1 + norb, 2 + norb, 3 + norb
-    HR_soc[d1 : d3 + 1, d1 : d3 + 1] = -HR_soc[1:4, 1:4]
-    # Up-Down p block
-    HR_soc[1, d2] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[1, d3] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[2, d3] = 0.5j * sTheta
-    HR_soc[2, d1] = -HR_soc[1, d2]
-    HR_soc[3, d1] = -HR_soc[1, d3]
-    HR_soc[3, d2] = -HR_soc[2, d3]
-    # Down-Up p block (Hermitian conjugate)
-    HR_soc[d2, 1] = np.conj(HR_soc[1, d2])
-    HR_soc[d3, 1] = np.conj(HR_soc[1, d3])
-    HR_soc[d1, 2] = np.conj(HR_soc[2, d1])
-    HR_soc[d3, 2] = np.conj(HR_soc[2, d3])
-    HR_soc[d1, 3] = np.conj(HR_soc[3, d1])
-    HR_soc[d2, 3] = np.conj(HR_soc[3, d2])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 1, 1, norb)
 
 
 def soc_d_spds(theta, phi, norb):
     """d-orbital SOC matrix for the **SPDS** layout (d at indices 4..8)."""
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-    s3 = np.sqrt(3.0)
-
-    # Up-Up d block (indices 4..8)
-    HR_soc[4, 5] = -s3 * 0.5j * sTheta * sPhi
-    HR_soc[4, 6] = s3 * 0.5j * sTheta * cPhi
-    HR_soc[5, 6] = -0.5j * cTheta
-    HR_soc[5, 7] = -0.5j * sTheta * sPhi
-    HR_soc[5, 8] = 0.5j * sTheta * cPhi
-    HR_soc[6, 7] = -0.5j * sTheta * cPhi
-    HR_soc[6, 8] = -0.5j * sTheta * sPhi
-    HR_soc[7, 8] = -1.0j * cTheta
-    HR_soc[5, 4] = np.conj(HR_soc[4, 5])
-    HR_soc[6, 4] = np.conj(HR_soc[4, 6])
-    HR_soc[6, 5] = np.conj(HR_soc[5, 6])
-    HR_soc[7, 5] = np.conj(HR_soc[5, 7])
-    HR_soc[8, 5] = np.conj(HR_soc[5, 8])
-    HR_soc[7, 6] = np.conj(HR_soc[6, 7])
-    HR_soc[8, 6] = np.conj(HR_soc[6, 8])
-    HR_soc[8, 7] = np.conj(HR_soc[7, 8])
-    # Down-Down d block (indices 4+norb .. 8+norb)
-    e4, e5, e6, e7, e8 = 4 + norb, 5 + norb, 6 + norb, 7 + norb, 8 + norb
-    HR_soc[e4 : e8 + 1, e4 : e8 + 1] = -HR_soc[4:9, 4:9]
-    # Up-Down d block
-    HR_soc[4, e5] = -s3 * 0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[4, e6] = -s3 * 0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[5, e6] = 0.5j * sTheta
-    HR_soc[5, e7] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[5, e8] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[6, e7] = 0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[6, e8] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[7, e8] = 1j * sTheta
-    HR_soc[5, e4] = -HR_soc[4, e5]
-    HR_soc[6, e4] = -HR_soc[4, e6]
-    HR_soc[6, e5] = -HR_soc[5, e6]
-    HR_soc[7, e5] = -HR_soc[5, e7]
-    HR_soc[8, e5] = -HR_soc[5, e8]
-    HR_soc[7, e6] = -HR_soc[6, e7]
-    HR_soc[8, e6] = -HR_soc[6, e8]
-    HR_soc[8, e7] = -HR_soc[7, e8]
-    # Down-Up d block (Hermitian conjugate)
-    HR_soc[e5, 4] = np.conj(HR_soc[4, e5])
-    HR_soc[e6, 4] = np.conj(HR_soc[4, e6])
-    HR_soc[e6, 5] = np.conj(HR_soc[5, e6])
-    HR_soc[e7, 5] = np.conj(HR_soc[5, e7])
-    HR_soc[e8, 5] = np.conj(HR_soc[5, e8])
-    HR_soc[e7, 6] = np.conj(HR_soc[6, e7])
-    HR_soc[e8, 6] = np.conj(HR_soc[6, e8])
-    HR_soc[e8, 7] = np.conj(HR_soc[7, e8])
-    HR_soc[e4, 5] = np.conj(HR_soc[5, e4])
-    HR_soc[e4, 6] = np.conj(HR_soc[6, e4])
-    HR_soc[e5, 6] = np.conj(HR_soc[6, e5])
-    HR_soc[e5, 7] = np.conj(HR_soc[7, e5])
-    HR_soc[e5, 8] = np.conj(HR_soc[8, e5])
-    HR_soc[e6, 7] = np.conj(HR_soc[7, e6])
-    HR_soc[e6, 8] = np.conj(HR_soc[8, e6])
-    HR_soc[e7, 8] = np.conj(HR_soc[8, e7])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 2, 4, norb)
 
 
 ################## END PSEUDOPOTENTIAL SPDS ##############################
@@ -871,36 +738,7 @@ def soc_p_ssppd(theta, phi, norb):
         p-channel spin-orbit coupling matrix in the SSPPD orbital ordering
         (p-states occupy indices 5–7).
     """
-    HR_soc = np.zeros((2 * norb, 2 * norb), dtype=complex)
-
-    sTheta, sPhi = np.sin(theta), np.sin(phi)
-    cTheta, cPhi = np.cos(theta), np.cos(phi)
-
-    # Spin Up - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[5, 6] = -0.5j * sTheta * sPhi
-    HR_soc[5, 7] = 0.5j * sTheta * cPhi
-    HR_soc[6, 7] = -0.5j * cTheta
-    HR_soc[6, 5] = np.conj(HR_soc[5, 6])
-    HR_soc[7, 5] = np.conj(HR_soc[5, 7])
-    HR_soc[7, 6] = np.conj(HR_soc[6, 7])
-    # Spin Down - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[18:21, 18:21] = -HR_soc[5:8, 5:8]
-    # Spin Up - Spin Down  part of the p-satets Hamiltonian
-    HR_soc[5, 19] = -0.5 * complex(cPhi, cTheta * sPhi)
-    HR_soc[5, 20] = -0.5 * complex(sPhi, -cTheta * cPhi)
-    HR_soc[6, 20] = 0.5j * sTheta
-    HR_soc[6, 18] = -HR_soc[5, 19]
-    HR_soc[7, 18] = -HR_soc[5, 20]
-    HR_soc[7, 19] = -HR_soc[6, 20]
-    # Spin Down - Spin Up  part of the p-satets Hamiltonian
-    HR_soc[19, 5] = np.conj(HR_soc[5, 19])
-    HR_soc[20, 5] = np.conj(HR_soc[5, 20])
-    HR_soc[18, 6] = np.conj(HR_soc[6, 18])
-    HR_soc[20, 6] = np.conj(HR_soc[6, 20])
-    HR_soc[18, 7] = np.conj(HR_soc[7, 18])
-    HR_soc[19, 7] = np.conj(HR_soc[7, 19])
-
-    return HR_soc
+    return _placed_shell_block(theta, phi, 1, 5, norb)
 
 
 def soc_d_ssppd(theta, phi, norb):

@@ -2,7 +2,8 @@ import numpy as np
 from mpi4py import MPI
 import time
 from ..utils.constants import ANGSTROM_AU, ELECTRONVOLT_SI, H_OVER_TPI
-from ..utils.perturb_split import perturb_split
+from .linear_response_eqn1 import RESPONSE_OBSERVABLES, linear_response_pairs
+from .kubo_operators import position_curvature, term_window_top
 from ..utils.communication import reduce_full
 from ..utils.smearing import intgaussian, intmetpax
 from .kubo_kernels import berry_curvature
@@ -79,55 +80,18 @@ def calc_chi2(data_controller=None, tensor=None):
     # OPERATOR MATRICES
     # ============================================================
 
-    oper_matrix1 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-    oper_matrix2 = np.empty((nk, nbnd, nbnd, nspin), dtype=complex)
-    # ------------------------------------------------------------
-    # SHC
-    # ------------------------------------------------------------
-    if attr['response'] == 'shc':
-        spol, jpol, ipol = tensor
-        jksp_op = spin_current(data_controller=data_controller, tensor=tensor)
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    jksp_op[ik, :, :, ispin],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-        jksp_op = None
-    # ------------------------------------------------------------
-    # REE
-    # ------------------------------------------------------------
-    if attr['response'] == 'ree':
-        spol, ipol = tensor
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    arry['Sj'][spol, :, :],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-    # ------------------------------------------------------------
-    # CONDUCTIVITY
-    # ------------------------------------------------------------
-    if attr['response'] == 'ahc':
-        cpol, ipol = tensor
-        for ispin in range(nspin):
-            for ik in range(nk):
-                (oper_matrix1[ik, :, :, ispin], oper_matrix2[ik, :, :, ispin]) = perturb_split(
-                    arry['dHksp'][ik, cpol, :, :, ispin],
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
+    oper_matrix1, oper_matrix2 = linear_response_pairs(data_controller, attr['response'], tensor)
     # ============================================================
     # ENERGY-INDEPENDENT BERRY-CURVATURE-LIKE QUANTITY
     # Shape:(local_nk, nbnd, nspin)
     # remove the much larger (nk, esize, nspin) array below.
     # ============================================================
 
+    # with position dipoles in the velocity the charge and spin currents take the derivative form
+    # (gradient_and_momenta(dipole_curvature='derivative'), docs/internals/response-engine.md, 2e)
+    observable = RESPONSE_OBSERVABLES[attr['response']]
+    indices = tuple(int(i) for i in tensor)
+    window = term_window_top(data_controller, observable)
     Om_znkaux = np.zeros((nk, nbnd, nspin), dtype=float)
     for ispin in range(nspin):
         for ik in range(nk):
@@ -137,6 +101,11 @@ def calc_chi2(data_controller=None, tensor=None):
                 oper_matrix2[ik, :, :, ispin],
                 deltap,
             )
+            correction = position_curvature(
+                data_controller, observable, indices, ik, ispin, deltap, 1.0e-4, None, window
+            )
+            if correction is not None:
+                Om_znkaux[ik, :, ispin] += correction
     oper_matrix1 = None
     oper_matrix2 = None
 
@@ -274,10 +243,3 @@ def eqn3_finish(data_controller, local_response, ene, tensor):
     data_controller.write_file_row_col_units(fname, ene, Om_zk, unit1, unit2)
     ene = None
     Om_zk = None
-
-
-def spin_current(data_controller=None, tensor=None) -> np.ndarray:
-    """Spin current {S_spin, dH_current}/2 of ``tensor = (spin, current, ...)`` at every local k."""
-    from .do_Hall import do_spin_current as spin_current_operator
-
-    return spin_current_operator(data_controller, tensor[0], tensor[1])

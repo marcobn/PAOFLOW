@@ -51,6 +51,7 @@ from .nonlinear_optics import (
     component_label,
     dipole_gradient_by_differences,
     parse_components,
+    restrict_to_window,
 )
 
 #: response channels of :func:`second_order_block`, in output order
@@ -480,6 +481,7 @@ def density_matrix_spectra(
     populations: str = 'hybrid',
     adaptive_smearing: float | None = None,
     coherence_damping: float = 1.0,
+    window_top: float | None = None,
 ) -> dict:
     r"""Second-harmonic susceptibility or zero-frequency photocurrent of ``HRs`` from the equations of motion.
 
@@ -518,6 +520,10 @@ def density_matrix_spectra(
         :func:`~PAOFLOW.response.nonlinear_optics.nonlinear_optical_spectra`).
     coherence_damping : float, optional
         Second-order interband damping in units of ``eta`` (:func:`second_order_block`).
+    window_top : float, optional
+        Window top of the filtered states (eV, the energy zero of ``HRs``): the interband pairs stop
+        below it, while the band curvature and the generalized derivative keep every state
+        (:func:`~PAOFLOW.response.nonlinear_optics.restrict_to_window`). ``None`` keeps every pair.
 
     Returns
     -------
@@ -607,6 +613,7 @@ def density_matrix_spectra(
         else:
             geometry = band_geometry(E, U, v_orb, w_orb, degeneracy_tol)
         curvature = band_curvature(U, geometry.omega, geometry.pair_mask, v_orb, w_orb)
+        geometry = restrict_to_window(geometry, window_top)
         if mu is not None:
             occupation = fermi_dirac_derivatives(E, float(mu), float(temperature))[:2]
         else:

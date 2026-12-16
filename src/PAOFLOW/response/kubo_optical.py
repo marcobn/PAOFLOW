@@ -41,6 +41,7 @@ from .kubo_operators import (
     component_label,
     parse_component,
     physical_bands,
+    term_window_top,
     unit_factor,
 )
 
@@ -181,7 +182,9 @@ def kubo_optical_response(
         Sheet values (e^2/hbar) for the currents.
     bands : int, optional
         Number of bands in the sums (:func:`.kubo_operators.physical_bands`; default the bands below the
-        projectability shift of a DFT run, every band of a model).
+        projectability shift of a DFT run, every band of a model). With
+        ``pao_hamiltonian(filtered_states='window')`` the sums follow the window of the filtered
+        states of the term (:func:`.kubo_operators.term_window_top`).
 
     Returns
     -------
@@ -205,7 +208,8 @@ def kubo_optical_response(
     omegas = np.asarray(omegas, dtype=float)
     kT = K_BOLTZMANN_EV * temperature
     nk_local, _, nspin = arry['E_k'].shape
-    nb = physical_bands(data_controller, bands)
+    nb = physical_bands(data_controller, bands, observable, dynamic=True)
+    top = term_window_top(data_controller, observable, dynamic=True)
     spin_multiplicity = 1.0 if (attr['dftSO'] or nspin == 2) else 2.0
     scale = spin_multiplicity * unit_factor(data_controller, observable, two_dimensional)
     scale /= float(attr['nkpnts'])
@@ -222,7 +226,7 @@ def kubo_optical_response(
                 pairs = np.empty((stop - start, nb, nb), dtype=complex)
                 for i, ik in enumerate(range(start, stop)):
                     response, field = band_matrices(
-                        data_controller, observable, indices, ik, ispin, projector, operator
+                        data_controller, observable, indices, ik, ispin, projector, operator, top
                     )
                     pairs[i] = response[:nb, :nb] * field[:nb, :nb].T
                 energies = arry['E_k'][start:stop, :nb, ispin]

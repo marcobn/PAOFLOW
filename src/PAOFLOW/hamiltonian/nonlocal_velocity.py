@@ -716,6 +716,31 @@ def scalar_to_jm_matrix(matrix_k: np.ndarray, pao_catalog: PAOCatalog) -> np.nda
     return out
 
 
+def scalar_to_jm_unitary(pao_catalog: PAOCatalog) -> np.ndarray:
+    r"""The unitary of :func:`scalar_to_jm_matrix` as a matrix.
+
+    Parameters
+    ----------
+    pao_catalog : PAOCatalog
+
+    Returns
+    -------
+    np.ndarray, shape ``(2 nawf, 2 nawf)``, complex
+        :math:`W` with ``scalar_to_jm_matrix(M) = W diag(M, M) W^\dagger``: columns in the
+        spin-doubled scalar basis ``[up (nawf); down (nawf)]``, rows in the ``(j, m_j)`` basis.
+    """
+    n = pao_catalog.total_nlm
+    unitary = np.zeros((2 * n, 2 * n), dtype=complex)
+    for site in pao_catalog.sites:
+        for l_p, col0_local, n_m, rel_col0 in _pao_jm_channel_info(site):
+            column = site.basis_offset + col0_local
+            transform = _jm_shell_transform(l_p)
+            rows = slice(rel_col0, rel_col0 + 2 * n_m)
+            unitary[rows, column : column + n_m] = transform[:, :n_m]
+            unitary[rows, n + column : n + column + n_m] = transform[:, n_m:]
+    return unitary
+
+
 def _kgrid_to_cart(kgrid_2pi_alat: np.ndarray, alat: float) -> np.ndarray:
     """PAOFLOW's ``(3, nk)`` or ``(nk, 3)`` k-grid in units of 2 pi/alat -> ``(nk, 3)`` 1/bohr.
 

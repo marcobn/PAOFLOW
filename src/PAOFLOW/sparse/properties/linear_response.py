@@ -2,9 +2,10 @@
 
 The dense method picks ``response.linear_response_eqn1``, ``_eqn3`` or ``_eqn245`` from the
 response type and the ``t_odd``/``full_chi2``/``intraband``/``interband`` flags.  Their per-k
-functions (``perturb_split`` of a current or spin operator against ``dH/dk_i``, reduced to a band
-vector or energy profile) run on each :class:`~PAOFLOW.sparse.kpoint.KPoint`; the dense finishing
-functions reduce and write.  Every kernel sums over all bands: full spectrum.
+functions (on the band pair of :func:`~PAOFLOW.response.kubo_operators.band_pair_k`, a current or
+spin operator against ``dH/dk_i``, reduced to a band vector or energy profile) run on each
+:class:`~PAOFLOW.sparse.kpoint.KPoint`; the dense finishing functions reduce and write.  Every
+kernel sums over all bands: full spectrum.
 """
 
 from __future__ import annotations
@@ -101,6 +102,7 @@ class LinearResponse(MeshProperty):
         from ...utils.constants import ANGSTROM_AU, ELECTRONVOLT_SI, H_OVER_TPI
 
         arry, attr = self.data_controller.data_dicts()
+        self.Sj = None
         if self.response in ('ree', 'shc'):
             if attr['dftSO'] == False:
                 # the dense kernels call comm.Abort() here
@@ -132,20 +134,6 @@ class LinearResponse(MeshProperty):
 
         return eqn245_spins(self.response, nspin)
 
-    def _operators(self, kp: KPoint, tensor: tuple[int, ...]):
-        """The PAO-basis operator pair of one component, as the dense kernels build it."""
-        from ...response.do_Hall import current_operator
-
-        dhk = kp.dhk
-        if self.response == 'shc':
-            spol, jpol, ipol = tensor[0], tensor[1], tensor[2]
-            return current_operator(self.Sj[spol], dhk[jpol]), dhk[ipol]
-        if self.response == 'ree':
-            spol, ipol = tensor[0], tensor[1]
-            return self.Sj[spol], dhk[ipol]
-        cpol, ipol = tensor[0], tensor[1]
-        return dhk[cpol], dhk[ipol]
-
     def on_k(self, kp: KPoint) -> None:
         from ...response.linear_response_eqn1 import eqn1_response_k
         from ...response.linear_response_eqn3 import eqn3_berry_k, eqn3_occupied_sum
@@ -156,21 +144,31 @@ class LinearResponse(MeshProperty):
             surf_k,
             surface_sum,
         )
-        from ...utils.perturb_split import perturb_split
+        from ...response.kubo_operators import band_pair_k, states_in_window, term_window_top
+        from ...response.linear_response_eqn1 import RESPONSE_OBSERVABLES
 
         attr = self.data_controller.data_attributes
         E, ispin, ene = kp.E, kp.ispin, self.ene
         E_block, widths = E[None], kp.delta_all[None]
+        observable = RESPONSE_OBSERVABLES[self.response]
+        inside = states_in_window(E, term_window_top(self.data_controller, observable))
         pairs = {}
         for kind, tensor in self.jobs:
             if tensor not in pairs:
-                A, B = self._operators(kp, tensor)
-                pairs[tensor] = perturb_split(A, B, kp.V, kp.degen)
+                # the pair of the dense linear_response_pairs, from the live k-point
+                pairs[tensor] = band_pair_k(
+                    observable, tensor, kp.dhk, kp.V, kp.degen, self.Sj, inside_window=inside
+                )
             op1, op2 = pairs[tensor]
             if kind == 'eqn1':
                 self._acc[(kind, tensor)][:, ispin] += eqn1_response_k(op1, op2, E, ene, self.gamma)
             elif kind == 'eqn3':
                 Om = eqn3_berry_k(op1, op2, E, self.delta)
+                correction = self.engine.position_curvature_at(
+                    kp, observable, tensor, self.delta, 1.0e-4, self.Sj, None, inside
+                )
+                if correction is not None:
+                    Om = Om + correction
                 self._acc[(kind, tensor)][:, ispin] += eqn3_occupied_sum(
                     E_block, widths, Om[None], ene, attr['smearing']
                 )

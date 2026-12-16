@@ -48,7 +48,9 @@ def do_pdos(data_controller, emin, emax, ne, delta):
             \\exp\\!\\left(-\\left(\\frac{E - \\varepsilon_{n\\mathbf{k}}}{\\delta}\\right)^2\\right)
 
     MPI reduction (:func:`MPI.Reduce`) is used to accumulate the per-rank
-    partial sums on rank 0.
+    partial sums on rank 0. Until 16 Dec 2026 the Gaussian carried :math:`1/\\sqrt\\pi` twice,
+    so this PDOS was :math:`1/\\sqrt\\pi \\approx 0.564` times the formula (and the DOS); the
+    adaptive PDOS was right.
     """
     arrays, attributes = data_controller.data_dicts()
 
@@ -56,10 +58,10 @@ def do_pdos(data_controller, emin, emax, ne, delta):
     nspin = attributes['nspin']
     nktot = attributes['nkpnts']
 
-    # PDOS calculation with gaussian smearing
+    from .do_dos import dos_energy_grid
 
-    emax = np.amin(np.array([attributes['shift'], emax]))
-    ene = np.linspace(emin, emax, ne)
+    # PDOS calculation with gaussian smearing
+    ene = dos_energy_grid(attributes, emin, emax, ne)
 
     orbital_prefixes = _build_orbital_prefixes(arrays, nawf)
 
@@ -70,7 +72,7 @@ def do_pdos(data_controller, emin, emax, ne, delta):
         E_k = arrays['E_k'][:, :, ispin]
 
         for n in range(ne):
-            taux = np.exp(-(((ene[n] - E_k) / delta) ** 2)) / np.sqrt(np.pi)
+            taux = np.exp(-(((ene[n] - E_k) / delta) ** 2))  # 1/(sqrt(pi) delta) at the reduction
             pdosaux[:, n] = np.einsum('kb,kmb->m', taux, v_kaux)
 
         pdos = np.zeros((nawf, ne), dtype=float) if rank == 0 else None
@@ -133,14 +135,13 @@ def do_pdos_adaptive(data_controller, emin, emax, ne):
     approach follows Yates *et al.*, Phys. Rev. B **75**, 195121 (2007).
     """
     from ..utils.smearing import gaussian, metpax
-    from .do_dos import resolvable_widths
+    from .do_dos import dos_energy_grid, resolvable_widths
 
     arrays = data_controller.data_arrays
     attributes = data_controller.data_attributes
 
     # PDoS Calculation with Gaussian Smearing
-    emax = np.amin(np.array([attributes['shift'], emax]))
-    ene = np.linspace(emin, emax, ne)
+    ene = dos_energy_grid(attributes, emin, emax, ne)
 
     nawf = attributes['nawf']
 

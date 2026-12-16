@@ -58,6 +58,10 @@ class _Texture(MeshProperty):
             self.method, attr['fermi_dw'], self.fermi_up
         )
         attr['fermi_up'] = self.fermi_up
+        if self.key == 'Lj':
+            from ...hamiltonian.sphere_angular_momentum import require_atomic_orbital_operator
+
+            require_atomic_orbital_operator(attr, self.method)
         self.operator = self.engine.require_operator(self.key, self.method)
         return True
 

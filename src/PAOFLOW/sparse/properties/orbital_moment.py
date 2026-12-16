@@ -35,12 +35,14 @@ class OrbitalMoment(MeshProperty):
         self._rows: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 
     def on_k(self, kp: KPoint) -> None:
+        from ...response.kubo_operators import states_in_window, window_top
         from ...response.orbital_moment import moment_and_curvature
 
         # one eigenbasis for the three directions: KPoint.pksp rotates each degenerate group per
         # direction (perturb_split), which breaks the products V^a_nm V^b_mn
         velocities = np.array([kp.V.conj().T @ (kp.dhk[l] @ kp.V) for l in range(3)])
-        moment, curvature = moment_and_curvature(kp.E, velocities, self.degeneracy_tol)
+        inside = states_in_window(kp.E, window_top(self.data_controller))
+        moment, curvature = moment_and_curvature(kp.E, velocities, self.degeneracy_tol, inside)
         self._rows[(kp.ispin, kp.ik)] = (moment[: kp.bnd], curvature[: kp.bnd])
 
     def finalize(self, data_controller: DataController) -> None:

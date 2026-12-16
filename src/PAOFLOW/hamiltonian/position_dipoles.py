@@ -932,6 +932,28 @@ def augmentation_kspace(
     return dS, dS_grad, dX
 
 
+def relativistic_parity(pao_catalog) -> NDArray[np.float64]:
+    r""":math:`(-1)^l` of every orbital of the relativistic :math:`(j, m_j)` basis.
+
+    Parameters
+    ----------
+    pao_catalog : PAOCatalog
+
+    Returns
+    -------
+    ndarray, shape ``(2 nawf,)``
+        The phase between the scalar tables rotated to :math:`(j, m_j)` and the orbitals of the
+        relativistic ``HRs`` (``assign_jm`` order), as :func:`relativistic_dipoles` applies it.
+    """
+    from .nonlocal_velocity import _pao_jm_channel_info
+
+    parity = np.ones(2 * pao_catalog.total_nlm)
+    for site in pao_catalog.sites:
+        for l_p, _col0, n_m, rel_col0 in _pao_jm_channel_info(site):
+            parity[rel_col0 : rel_col0 + 2 * n_m] = (-1.0) ** l_p
+    return parity
+
+
 def relativistic_dipoles(dipole: NDArray[np.complex128], pao_catalog) -> NDArray[np.complex128]:
     r"""Scalar PAO dipoles (no orbital signs) in the relativistic :math:`(j, m_j)` basis of a spin-orbit run.
 
@@ -949,13 +971,9 @@ def relativistic_dipoles(dipole: NDArray[np.complex128], pao_catalog) -> NDArray
         inside the shell transform) and :math:`(-1)^l` per channel on both indices: the basis of
         the relativistic ``HRs`` (``assign_jm`` order).
     """
-    from .nonlocal_velocity import _pao_jm_channel_info, scalar_to_jm_matrix
+    from .nonlocal_velocity import scalar_to_jm_matrix
 
-    n_rel = 2 * pao_catalog.total_nlm
-    parity = np.ones(n_rel)
-    for site in pao_catalog.sites:
-        for l_p, _col0, n_m, rel_col0 in _pao_jm_channel_info(site):
-            parity[rel_col0 : rel_col0 + 2 * n_m] = (-1.0) ** l_p
+    parity = relativistic_parity(pao_catalog)
     rotated = np.stack(
         [scalar_to_jm_matrix(dipole[:, alpha], pao_catalog) for alpha in range(3)], axis=1
     )
@@ -1183,6 +1201,181 @@ def position_dipoles_on_grid(
         )
     dipole = 0.5 * (dipole + np.conj(np.transpose(dipole, (0, 1, 3, 2))))
     return to_paoflow_orbital_basis(dipole, pao_catalog, attributes)
+
+
+#: The pairs ``(i, j)`` of the three components of :math:`\nabla_{\mathbf k}\times\mathbf d`:
+#: component ``c`` is :math:`\partial_{k_i} d_j - \partial_{k_j} d_i` (x = (y, z), y = (z, x),
+#: z = (x, y)).
+CURL_COMPONENTS = ((1, 2), (2, 0), (0, 1))
+
+#: Step of the central differences of :func:`position_dipole_curl` (1/bohr). The validation
+#: (``validation/dipoles_window_MoS2_2026-12-15``) found 1e-4 and 3e-4 identical to the digits shown.
+CURL_STEP = 1.0e-4
+
+
+def curl_component(i: int, j: int) -> tuple[int, float]:
+    r"""Component of :data:`CURL_COMPONENTS` and sign that give :math:`\partial_i d_j - \partial_j d_i`.
+
+    Parameters
+    ----------
+    i, j : int
+        Cartesian directions, ``i != j``.
+
+    Returns
+    -------
+    component : int
+        Index into the curl array (0, 1, 2 for x, y, z).
+    sign : float
+        ``+1`` for the cyclic order of ``(i, j)``, ``-1`` for the other one.
+
+    Raises
+    ------
+    ValueError
+        ``i == j`` (the antisymmetric derivative vanishes).
+    """
+    if i == j:
+        raise ValueError('the curl has no component with i == j')
+    for component, pair in enumerate(CURL_COMPONENTS):
+        if pair == (i, j):
+            return component, 1.0
+        if pair == (j, i):
+            return component, -1.0
+    raise ValueError(f'directions must be 0, 1 or 2; got {(i, j)}')
+
+
+def position_dipole_curl(
+    data_controller,
+    kgrid_2pi_alat: NDArray[np.float64],
+    *,
+    step: float = CURL_STEP,
+    level: str = 'full',
+    q_max: float = 20.0,
+    n_q: int = 600,
+    pao_tol: float = 1.0e-3,
+) -> NDArray[np.complex128]:
+    r"""Curl of the position dipoles, :math:`\nabla_{\mathbf k}\times\mathbf d(\mathbf k)`, by central
+    differences of :func:`position_dipoles_on_grid`.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        As :func:`position_dipoles_on_grid`.
+    kgrid_2pi_alat : ndarray, shape ``(3, nk)`` or ``(nk, 3)``
+        Cartesian k-points in units of :math:`2\pi/a`, read as :func:`position_dipoles_on_grid`
+        reads them.
+    step : float, optional
+        :math:`\delta` of the differences (1/bohr).
+    level, q_max, n_q, pao_tol : optional
+        As :func:`position_dipoles_on_grid`; the values of the dipoles in the velocity.
+
+    Returns
+    -------
+    ndarray, shape ``(nk, 3, n, n)``, complex
+        Component ``c`` is :math:`\partial_{k_i} d_j - \partial_{k_j} d_i` (bohr\ :sup:`2`,
+        :math:`k` Cartesian in 1/bohr), ``(i, j)`` from :data:`CURL_COMPONENTS`; Hermitian, in the
+        orbital basis of ``dHksp``.
+
+    Notes
+    -----
+    .. math::
+
+        \partial_{k_a}\mathbf d(\mathbf k) \simeq
+            \frac{\mathbf d(\mathbf k + \delta\hat{\mathbf e}_a)
+                  - \mathbf d(\mathbf k - \delta\hat{\mathbf e}_a)}{2\delta},
+
+    six builds of the dipoles per k-point. The input of the derivative form of the Berry
+    curvature (:func:`~PAOFLOW.response.kubo_kernels.position_curvature_correction`).
+    """
+    attributes = data_controller.data_attributes
+    kgrid = np.asarray(kgrid_2pi_alat, dtype=float)
+    if kgrid.ndim != 2 or 3 not in kgrid.shape:
+        raise ValueError(f'kgrid_2pi_alat must have shape (3, nk) or (nk, 3); got {kgrid.shape}')
+    if kgrid.shape[0] != 3:
+        kgrid = kgrid.T
+    params = dict(level=level, q_max=q_max, n_q=n_q, pao_tol=pao_tol)
+    shift = step * float(attributes['alat']) / (2.0 * np.pi)  # 1/bohr -> 2 pi / alat
+    nk = kgrid.shape[1]
+    # blocks of k: the two shifted builds and their difference, within about 1 GB
+    n_guess = 2 * int(attributes.get('nawf', 1))  # at most the spin-doubled basis
+    kblock = max(1, int(1.0e9 // (3 * 3 * 16 * n_guess**2)))
+    curl = None
+    for start in range(0, nk, kblock):
+        block = kgrid[:, start : start + kblock]
+        for axis in range(3):
+            offset = np.zeros((3, 1))
+            offset[axis] = shift
+            derivative = position_dipoles_on_grid(data_controller, block + offset, **params)
+            derivative -= position_dipoles_on_grid(data_controller, block - offset, **params)
+            derivative /= 2.0 * step
+            if curl is None:
+                curl = np.zeros((nk,) + derivative.shape[1:], dtype=complex)
+            for component, (i, j) in enumerate(CURL_COMPONENTS):
+                if i == axis:
+                    curl[start : start + kblock, component] += derivative[:, j]
+                elif j == axis:
+                    curl[start : start + kblock, component] -= derivative[:, i]
+    return curl
+
+
+def position_dipole_geometry(
+    data_controller,
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    r""":math:`\mathbf d(\mathbf k)` and :math:`\nabla_{\mathbf k}\times\mathbf d` at the local k-points,
+    built on first use and cached.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        After :meth:`~PAOFLOW.PAOFLOW.PAOFLOW.position_dipole_correction`, whose table
+        parameters (``arrays['_PD_params']``) are used, so that the dipoles are those of the
+        velocity.
+
+    Returns
+    -------
+    dipoles, curl : ndarray, shape ``(nk_local, 3, n, n)``, complex
+        :func:`position_dipoles_on_grid` and :func:`position_dipole_curl` at the k-points of
+        ``dHksp`` on this rank (the ``scatter_full`` layout), cached as
+        ``arrays['position_dipoles_k']`` and ``arrays['position_dipole_curl_k']``.
+
+    Raises
+    ------
+    RuntimeError
+        No dipoles in the velocity, or a k layout that does not match ``dHksp``.
+
+    Notes
+    -----
+    Read by the geometric routes in the derivative form (``dipole_curvature='derivative'``);
+    a run that computes only optics or transport builds neither. The cache is dropped by
+    :meth:`~PAOFLOW.PAOFLOW.PAOFLOW.position_dipole_correction` and
+    :meth:`~PAOFLOW.PAOFLOW.PAOFLOW.gradient_and_momenta`.
+    """
+    arrays, attributes = data_controller.data_dicts()
+    if 'position_dipole_curl_k' not in arrays:
+        params = arrays.get('_PD_params')
+        if params is None:
+            raise RuntimeError(
+                'the derivative form of the Berry curvature needs the position dipoles of the '
+                'velocity (position_dipole_correction)'
+            )
+        kgrid = np.asarray(arrays['kgrid'])
+        if attributes.get('mpisize', 1) > 1:
+            from ..utils.communication import scatter_full_indices
+
+            kgrid = kgrid[:, scatter_full_indices(kgrid.shape[1], attributes['npool'])]
+        if kgrid.shape[1] != arrays['dHksp'].shape[0]:
+            raise RuntimeError(
+                'position dipoles: %d local k-points, dHksp has %d'
+                % (kgrid.shape[1], arrays['dHksp'].shape[0])
+            )
+        arrays['position_dipoles_k'] = position_dipoles_on_grid(data_controller, kgrid, **params)
+        arrays['position_dipole_curl_k'] = position_dipole_curl(data_controller, kgrid, **params)
+    return arrays['position_dipoles_k'], arrays['position_dipole_curl_k']
+
+
+def drop_position_dipole_geometry(arrays: dict) -> None:
+    """Remove the cache of :func:`position_dipole_geometry` (a new k-grid or new dipoles)."""
+    arrays.pop('position_dipoles_k', None)
+    arrays.pop('position_dipole_curl_k', None)
 
 
 def to_paoflow_orbital_basis(
