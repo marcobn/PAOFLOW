@@ -1,79 +1,48 @@
 #!/usr/bin/env python3
 
-from dataclasses import replace
-from numpy import array
-
-from PAOFLOW import PAOFLOW
-from PAOFLOW.models.models import honeycomb_model
-from PAOFLOW.utils.constants import ANGSTROM_AU
-from PAOFLOW.utils.constants import BOHR_RADIUS_ANGS
-from PAOFLOW.spectrum.bse_solver import read_hamiltonian
-from PAOFLOW.spectrum.bse_solver import recvec
-from PAOFLOW.hamiltonian.bloch_derivatives import bloch_terms_from_HRs
-from PAOFLOW.hamiltonian.bloch_derivatives import hamiltonian_block
-
-
-from numpy import exp, einsum, pi
-from numpy.testing import assert_allclose
+#from numpy import abs as absolute, rint, zeros
+#from numpy.linalg import inv
+#
+#from PAOFLOW.PAOFLOW import PAOFLOW
+#from PAOFLOW.models.models import HoppingModel
+#from PAOFLOW.utils.constants import BOHR_RADIUS_ANGS
 
 from pathlib import Path
+from pprint import pprint
+#import sys
+
+#PROJECT_ROOT = Path(__file__).resolve().parents[2]
+#sys.path.insert(0, str(PROJECT_ROOT))
+
+from PAOFLOW.spectrum.bse_solver import hamiltonian_from_file
+from PAOFLOW.spectrum.bse_solver import bands_bse, save_bands_bse
+
 
 if __name__ == '__main__':
 
-    model = honeycomb_model(delta=4., t=2.15, alat=2.46*ANGSTROM_AU)
-    
-    lettuce = array([
-        [2.46,         0.0,  0.0],
-        [1.43, 2.130422493,  0.0],
-        [ 0.0,         0.0, 20.0]])/2.46
-    
-    model = replace(model, lattice_vectors=lettuce, real_space_grid=(3, 3, 1))
-    
-    pao = PAOFLOW.PAOFLOW(model=model, outputdir='./out')
+    script_dir = Path(__file__).resolve().parent
+    outfile = script_dir.joinpath('out/bands_bse.dat')
+    params_file = script_dir.joinpath('h-BN_hr.dat')
 
-    # Original Bantiwexos data
-    efermi, rlatv, ffactor, hopmatrices, rvec = \
-        read_hamiltonian(Path('h-BN_hr.dat'))
-    
-    # Native PAOFLOW data
-    arrays, attributes = pao.data_controller.data_dicts()
-    
-    alat = attributes['alat']*BOHR_RADIUS_ANGS
-    
-    assert_allclose(arrays['a_vectors']*alat, rlatv)
+    kpath_bse = {
+        'nkpts': 2,
+        'ks': [(0e0, 0e0, 0e0), (2/3, 1/3, 0e0)]}
 
-    kfrac = array([
-    [0.0, 0.0, 0.0],
-    [0.1, 0.2, 0.0],
-    [0.3, 0.4, 0.0],
-    [2/3, 1/3, 0.0]])
+    parameters = {
+        'kpath_bse': kpath_bse,
+        'lc': 8e0,
+        'mesh_type': 'rk2d',
+        'mshift': [0.0, 0.0, 0.0],
+        'nbandsc': 1,
+        'nbandsv': 1,
+        'params_file': params_file,
+        'rk': 120 }
 
-    kpt = kfrac @ (arrays['b_vectors']*(2*pi/alat))
-    
-    # Bantiwexos calculation
-    phase = exp(1j*(kpt@rvec.T))/ffactor[None, :]
-    old = einsum('kn,nab->kab', phase, hopmatrices)
-    
-    # PAOFLOW calculation
-    terms = bloch_terms_from_HRs(
-        arrays['HRs'],
-        arrays['a_vectors'],
-        attributes['alat'],
-        interpolation='zero_padding')
-    
-    new = hamiltonian_block(terms, kfrac)
-    
-    assert_allclose(old, new, atol=1e-12)
-    
+    pprint(parameters, compact=True)
 
-    #rec vec
-    
-    blat = arrays['b_vectors']*(2*pi/alat)
-    
-    assert_allclose(blat, recvec(rlatv), atol=1e-12)
+    rlatv, blat, efermi, hamiltonian = hamiltonian_from_file(params_file)
 
-    print('Same shit.')
-
-    pao.write_Hamiltonian('paoflow.hbn_hr.dat')
-    pao.finish_execution()
-
+    qpath, exk = bands_bse(parameters, rlatv, blat, efermi, hamiltonian)
+    # qauxv, exk = bands_bse(parameters)
+    # save_bands_bse(qauxv, exk, outfile)
+    save_bands_bse(qpath, exk, outfile)

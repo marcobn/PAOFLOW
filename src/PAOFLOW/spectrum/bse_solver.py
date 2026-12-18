@@ -12,7 +12,8 @@ from scipy.constants import angstrom, epsilon_0, eV
 from scipy.linalg import det, inv, norm
 
 
-def bands_bse(parameters):
+# def bands_bse(parameters):
+def bands_bse(parameters, rlatv, blat, efermi, hamiltonian):
     ''' does the actual thing '''
     parameters = {
         'ktol': 1e-3,
@@ -34,7 +35,7 @@ def bands_bse(parameters):
     nv = parameters['nbandsv']
     params_file = parameters['params_file']
     rk = parameters['rk']
-    efermi, rlatv, ffactor, hopmatrices, rvec = read_hamiltonian(params_file)
+    # efermi, rlatv, ffactor, hopmatrices, rvec = read_hamiltonian(params_file)
     blat, dim = recvec(rlatv), int(''.join(c for c in meshtype if c.isdigit()))
     vsize, adj = (array([norm(v) for v in blat])/(2*pi))[:dim], [1]*(3 - dim)
     ngrid = [int(max(1, int(rk*v + 1/2))) for v in vsize] + adj
@@ -43,12 +44,14 @@ def bands_bse(parameters):
     ii, cc, vv = meshgrid(i, c, v, indexing='ij')
     stt = stack((ii.ravel(), cc.ravel(), vv.ravel()), axis=-1)
     qpath = kpathbse(blat, ks, nkpts)
-    evals, evecs = electronic_eigensystem(kpt, rvec, hopmatrices, ffactor)
+    #evals, evecs = electronic_eigensystem(kpt, rvec, hopmatrices, ffactor)
+    evals, evecs = batch_eigh(hamiltonian(kpt))
     energyk, vectork = select_bands(evals, evecs, efermi, nocpf, nc, nv)
     exk = empty((len(stt), len(qpath)))
     for i, q in enumerate(qpath[:, 1:]):
         qpt = monkhorst_pack(ngrid, mshift, blat, q)
-        evals, evecs = electronic_eigensystem(qpt, rvec, hopmatrices, ffactor)
+        #evals, evecs = electronic_eigensystem(qpt, rvec, hopmatrices, ffactor)
+        evals, evecs = batch_eigh(hamiltonian(qpt))
         energyq, vectorq = select_bands(evals, evecs, efermi, nocpf, nc, nv)
         exk[:, i] = bse_kq(
             energyk, energyq, kpt, ktol, lc, ngrid,
@@ -236,6 +239,23 @@ def read_hamiltonian(params_file):
                 line+= 1
 
     return efermi, rlatv, array(ffactor), hopmatrices, rveci@rlatv
+
+
+def hamiltonian_from_file(params_file):
+    '''
+    bands_bse() needs to evaluate the electronic Hamiltonian at multiple sets
+    of momentum points that aren't known when we read the file.
+    
+    The nested hamiltonian() function is a closure. It retains access to rvec, 
+    hopmatrices, and ffactor even after hamiltonian_from_file() has returned.
+    '''
+    efermi, rlatv, ffactor, hopmatrices, rvec = read_hamiltonian(params_file)
+
+    def hamiltonian(kpts):
+        phase = exp(1j*(kpts@rvec.T))/ffactor[None, :]
+        return einsum('kn,nab->kab', phase, hopmatrices, optimize=True)
+
+    return rlatv, recvec(rlatv), efermi, hamiltonian
 
 
 def v2dt2_matrix(kpt1, kpt2, ngrid, rlatv, lc, tolr):
