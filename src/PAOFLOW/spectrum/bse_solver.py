@@ -38,16 +38,16 @@ def bands_bse(parameters):
     blat, dim = recvec(rlatv), int(''.join(c for c in meshtype if c.isdigit()))
     vsize, adj = (array([norm(v) for v in blat])/(2*pi))[:dim], [1]*(3 - dim)
     ngrid = [int(max(1, int(rk*v + 1/2))) for v in vsize] + adj
-    kpt = monkhorst_pack(ngrid, mshift, rlatv)
+    kpt = monkhorst_pack(ngrid, mshift, blat)
     i, c, v = arange(len(kpt)), arange(nv, nv + nc), arange(nv)
     ii, cc, vv = meshgrid(i, c, v, indexing='ij')
     stt = stack((ii.ravel(), cc.ravel(), vv.ravel()), axis=-1)
-    qpath = kpathbse(rlatv, ks, nkpts)
+    qpath = kpathbse(blat, ks, nkpts)
     evals, evecs = electronic_eigensystem(kpt, rvec, hopmatrices, ffactor)
     energyk, vectork = select_bands(evals, evecs, efermi, nocpf, nc, nv)
     exk = empty((len(stt), len(qpath)))
     for i, q in enumerate(qpath[:, 1:]):
-        qpt = monkhorst_pack(ngrid, mshift, rlatv, q)
+        qpt = monkhorst_pack(ngrid, mshift, blat, q)
         evals, evecs = electronic_eigensystem(qpt, rvec, hopmatrices, ffactor)
         energyq, vectorq = select_bands(evals, evecs, efermi, nocpf, nc, nv)
         exk[:, i] = bse_kq(
@@ -159,13 +159,13 @@ def energy_vector(kpts, rvec, hopmatrices, ffactor, efermi, nocpf, nc, nv):
     return energies, vectors
 
 
-def kpathbse(rlatv, ks, npts):
+def kpathbse(blat, ks, npts):
     ''' Generate Cartesian q-points along paired path segments.
 
         rlatv is (3, 3); ks contains fractional endpoint vectors.
         Returns an (len(ks)*npts/2, 4) array of distance and q-vector. '''
     nks = len(ks)
-    blat, kdis, kdistot = recvec(rlatv), list(), float()
+    kdis, kdistot = list(), float()
     kpt, ksaux = empty((int(nks*npts/2), 4)), [array(k)@blat for k in ks]
 
     for i in range(nks//2):
@@ -188,13 +188,13 @@ def kpathbse(rlatv, ks, npts):
     return kpt
 
 
-def monkhorst_pack(ngrid, shift, rlatv, q=None):
+def monkhorst_pack(ngrid, shift, blat, q=None):
     '''Generate a shifted Cartesian Monkhorst-Pack mesh.
 
-       ngrid and shift are length-3 sequences; rlatv is (3, 3);
+       ngrid and shift are length-3 sequences; 
        q is an optional Cartesian length-3 offset. '''
     mesh = meshgrid(*[arange(n)/n for n in ngrid], indexing='ij')
-    blat, frac = recvec(rlatv), stack(mesh, axis=-1).reshape(-1, len(ngrid))
+    frac = stack(mesh, axis=-1).reshape(-1, len(ngrid))
     kpt = (frac + shift)@blat
     return kpt + q if q is not None else kpt
 
