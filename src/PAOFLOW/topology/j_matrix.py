@@ -125,14 +125,33 @@ def _radial_shells(orb_at):
     return shells
 
 
+#: (l, position in the shell, QE order) of every orbital label with an L block.
+_L_POSITION = {
+    'p_z': (1, 0),
+    'p_x': (1, 1),
+    'p_y': (1, 2),
+    'd_3z2_r2': (2, 0),
+    'd_zx': (2, 1),
+    'd_yz': (2, 2),
+    'd_x2_y2': (2, 3),
+    'd_xy': (2, 4),
+}
+
+
 def build_L_from_orb(orb, pol):
     """Component pol of L in the real-harmonic basis labelled by orb ([(atom, labels), ...]).
 
     L couples orbitals of the same radial shell only: two shells of the same l on one atom (3p and 4p) have no L
     block between them (until 6 Dec 2026 they had one, as if their radial overlap were 1). Labels without an L
     table (f) raise instead of giving zero rows.
+
+    The blocks are those of the ad-hoc spin-orbit Hamiltonian,
+    :func:`~PAOFLOW.hamiltonian.do_spin_orbit._angular_momentum_matrices`, for PAOFLOW's orbitals (QE's real
+    harmonics, p_x ∝ -x, p_y ∝ -y). Until 16 Dec 2026 the table here had the opposite sign of L_x and L_y.
     """
     import numpy as np
+
+    from ..hamiltonian.do_spin_orbit import _angular_momentum_matrices
 
     orb_list, atom_indices = build_orb_list_and_indices(orb)
     unknown = sorted(set(orb_list) - set(_L_LABELS))
@@ -140,65 +159,18 @@ def build_L_from_orb(orb, pol):
         raise NotImplementedError(f'build_L_from_orb: no L table for the orbitals {unknown}')
     n = len(orb_list)
     L = np.zeros((n, n), dtype=complex)
+    blocks = {l: _angular_momentum_matrices(l)[pol] for l in (1, 2)}
 
     for idx, (atom, orb_at) in enumerate(orb):
         start, _ = atom_indices[idx]
         shell = _radial_shells(orb_at)
         for i in range(len(orb_at)):
             for j in range(len(orb_at)):
-                if shell[i] != shell[j]:
+                if shell[i] != shell[j] or orb_at[i] not in _L_POSITION:
                     continue
-                ii = start + i
-                jj = start + j
-
-                if pol == 0:  # Lx
-                    if orb_at[i] == 'p_y' and orb_at[j] == 'p_z':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'p_z' and orb_at[j] == 'p_y':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_3z2_r2':
-                        L[ii, jj] = -np.sqrt(3) * 1.0j
-                    if orb_at[i] == 'd_3z2_r2' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = np.sqrt(3) * 1.0j
-
-                elif pol == 1:  # Ly
-                    if orb_at[i] == 'p_x' and orb_at[j] == 'p_z':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'p_z' and orb_at[j] == 'p_x':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'd_3z2_r2' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = -np.sqrt(3) * 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_3z2_r2':
-                        L[ii, jj] = np.sqrt(3) * 1.0j
-
-                elif pol == 2:  # Lz
-                    if orb_at[i] == 'p_x' and orb_at[j] == 'p_y':
-                        L[ii, jj] = -1.0j
-                    if orb_at[i] == 'p_y' and orb_at[j] == 'p_x':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_xy' and orb_at[j] == 'd_x2_y2':
-                        L[ii, jj] = 2.0j
-                    if orb_at[i] == 'd_x2_y2' and orb_at[j] == 'd_xy':
-                        L[ii, jj] = -2.0j
-                    if orb_at[i] == 'd_yz' and orb_at[j] == 'd_zx':
-                        L[ii, jj] = 1.0j
-                    if orb_at[i] == 'd_zx' and orb_at[j] == 'd_yz':
-                        L[ii, jj] = -1.0j
+                l_i, m_i = _L_POSITION[orb_at[i]]
+                l_j, m_j = _L_POSITION.get(orb_at[j], (None, None))
+                if l_i == l_j:
+                    L[start + i, start + j] = blocks[l_i][m_i, m_j]
 
     return L, len(orb_list)

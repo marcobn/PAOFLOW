@@ -475,6 +475,7 @@ BUILDER_ONLY_KEYS: dict[str, set[str]] = {
     'tb_model': {
         'shc_atoms',  # atoms of a save (the spin Hall projection of the run workflow)
         'om_method',  # the orbital magnetization of the run workflow (not on the model menu)
+        'pdos_method',  # the sphere PDOS of a save (the run workflow; a model has no spheres)
         'coupled_components',
         'coupled_emax',
         'coupled_emin',
@@ -631,6 +632,20 @@ RUN_NEW_SCENARIOS = {
         'Enter a comma': ['1 6 19 22', '2'],
         'Spin-orbit (noncollinear)': 'y',
         'Zeeman (exchange) field': '0 0 0.05',
+    },
+    # the orbital currents and the PDOS partition (16 December 2026): the sphere routes, and the
+    # window with a spin Hall run (the orbital currents on their own instance)
+    'orbital_currents_window': {
+        'Enter a comma': '2 6 7',
+        'PDOS partition': 'both',
+        'Orbital currents: operator': 'sphere',
+        'Orbital currents: states': 'window',
+        'window top below the shift': '0.5',
+    },
+    'orbital_kubo_sphere': {
+        'Enter a comma': '13',
+        'Observable that responds': 'orbital_density',
+        'Orbital currents: operator': 'sphere',
     },
 }
 

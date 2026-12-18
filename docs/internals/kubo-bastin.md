@@ -11,7 +11,8 @@ equations of `linear_response`.
 
 - Code:
   - `response/kubo_kernels.py`: the kernels;
-  - `response/kubo_operators.py`: observables, components, units and the charge sign;
+  - `response/kubo_operators.py`: observables, components, units and the charge sign; its
+    `band_pair_k` forms the band matrices of the older routes too ([Response engine](response-engine.md));
   - `response/kubo_bastin.py`: the static k-loop, MPI reduction and writer;
   - `response/kubo_optical.py`: the optical one;
   - `PAOFLOW.kubo_response` and `PAOFLOW.kubo_optical_response`.
@@ -127,6 +128,8 @@ Terms of `kubo_response(terms=...)`:
   spin observables need a spinor basis.
 - The scalar orbital operator (real harmonics of the shells) is built by `orbital_operator` since
   14 Nov 2026, so the orbital Hall and orbital Edelstein responses run without spin–orbit.
+- `orbital_operator(method='sphere')` replaces $L$ of `orbital_current` and `orbital_density` with the
+  angular momentum inside atomic spheres, k-dependent ([sphere orbital operator](orbital-operator-plan.md)).
 
 **Velocity sign.** PAOFLOW's `dHksp` is $-\partial H/\partial k$ for DFT runs and models alike. The
 cause is the $e^{-ik\cdot R}$ convention of `HRs` together with the $+iR$ of `do_gradient`.
@@ -206,6 +209,15 @@ add spurious weight.
 - Fe anomalous Hall: −1171 S/cm below the shift, −1175.5 over every band (minus `anomalous_Hall`).
 - Models (`shift` infinite) sum over all bands, as before.
 
+With `pao_hamiltonian(filtered_states='window')` the limit follows the kind of term instead
+([Response engine](response-engine.md), step 2a). The charge current of `kubo_response` sums over every
+state: its intrinsic term is the Berry curvature, which does not depend on the shift. The spin and
+orbital currents become $J_W = \tfrac12(O P_W v + v P_W O)$, and they, the other observables and every
+term of `kubo_optical_response` stop at the window top $W = \kappa - 0.3$ eV. Restricting the sums alone
+does not remove the dependence of a current on the shift: in MoS2 the orbital Hall conductivity below
+the shift goes from 526 to 1358 (ħ/e) S/cm between κ and κ + 40 eV, while with $J_W$ it stays at 362.5.
+The default (`'keep'`) is the limit above.
+
 ## Comparison with `dielectric_tensor` and position dipoles
 
 The optical response of `charge_current` gives ε via $\varepsilon_{ab} = \delta_{ab} + i\sigma_{ab}/(\varepsilon_0\omega)$.
@@ -232,7 +244,11 @@ remaining differences:
   `position_dipoles=False` switches them off. If the default cannot build them (e.g. a doubled cell),
   the run warns and goes on without them; an explicit `True` raises. They vanish on the diagonal and in
   degenerate blocks, so group velocities, transport and adaptive smearing do not change (integration
-  example10 is bit-identical); building them costs extra time (example10: 37 s of 80 s).
+  example10 is bit-identical); building them costs extra time (example10: 37 s of 80 s). The intrinsic
+  term of the charge and spin currents takes the derivative form of the dipoles by default
+  (`gradient_and_momenta(dipole_curvature='derivative')`; the Kubo products over the PAO states break the
+  integer Chern number); the surface and sea terms keep the products
+  ([response engine](response-engine.md), step 2e).
 - Workspace: `validation/kubo_bastin/optics_vs_epsilon/` (`compare.py`, cases si, al, gaas; the run with
   the earlier ħω + iη lineshape in `before_oscillator/`).
 

@@ -54,6 +54,7 @@ def moment_and_curvature(
     energies: NDArray[np.float64],
     velocities: NDArray[np.complex128],
     degeneracy_tol: float = 1.0e-6,
+    inside_window: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Orbital moment and Berry curvature of every band at one k-point.
 
@@ -65,6 +66,10 @@ def moment_and_curvature(
         :math:`\\pm\\hbar v^a_{nm}` in the band basis (eV bohr); the overall sign cancels.
     degeneracy_tol : float, optional
         Bands closer than this (eV) count as degenerate and are left out of each other's sums.
+    inside_window : ndarray of bool, shape ``(nb,)``, optional
+        States below the window top of the filtered states
+        (:func:`PAOFLOW.response.kubo_operators.states_in_window`): the intermediate states
+        :math:`m` of the moment stop there. ``None`` sums over every state.
 
     Returns
     -------
@@ -73,16 +78,26 @@ def moment_and_curvature(
     curvature : ndarray, shape ``(nb, 3)``
         :math:`\\boldsymbol\\Omega_n = -2\\sum_{m\\notin D(n)}\\mathrm{Im}(\\mathbf V_{nm}\\times\\mathbf
         V_{mn})/(\\varepsilon_n - \\varepsilon_m)^2` component by component (bohr^2), the
-        convention of :func:`PAOFLOW.response.kubo_kernels.berry_curvature`.
+        convention of :func:`PAOFLOW.response.kubo_kernels.berry_curvature`, over every state.
+
+    Notes
+    -----
+    A filtered state :math:`q` of the PAO Hamiltonian, at the shift :math:`\\kappa`, adds to the
+    moment of a projectable state :math:`n` a term :math:`\\propto |\\langle n|\\partial
+    q\\rangle|^2(\\kappa - E_n)`, which grows with the shift, and to the curvature a term
+    :math:`\\propto |\\langle n|\\partial q\\rangle|^2`, which does not depend on it
+    (``validation/projection_window_2026-12-15/REPORT.md``). With ``inside_window`` the moment
+    keeps the intermediate states below the window only; the curvature keeps them all.
     """
     gap = energies[None, :] - energies[:, None]  # [n, m] = e_m - e_n
     outside = np.abs(gap) > degeneracy_tol
     inverse = np.where(outside, 1.0 / np.where(outside, gap, 1.0), 0.0)
+    inverse_moment = inverse if inside_window is None else inverse * inside_window[None, :]
     moment = np.zeros((energies.size, 3))
     curvature = np.zeros((energies.size, 3))
     for c, (a, b) in enumerate(CYCLIC):
         product = np.imag(velocities[a] * velocities[b].T)  # Im V^a_nm V^b_mn
-        moment[:, c] = np.sum(product * inverse, axis=1) / RYDBERG_EV
+        moment[:, c] = np.sum(product * inverse_moment, axis=1) / RYDBERG_EV
         curvature[:, c] = -2.0 * np.sum(product * inverse**2, axis=1)
     return moment, curvature
 

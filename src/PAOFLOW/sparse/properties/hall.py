@@ -1,7 +1,8 @@
 """Anomalous, spin and orbital Hall conductivities from the Berry curvature.
 
-Per k and component: ``perturb_split(J, dH/dk_j)`` with ``J = dH/dk_i`` (anomalous) or the
-spin/orbital current :math:`\\tfrac12\\{O, \\partial_i H\\}` (optionally site-projected), to
+Per k and component: the band pair of :func:`~PAOFLOW.response.kubo_operators.band_pair_k`
+(``J = dH/dk_i`` (anomalous) or the spin/orbital current :math:`\\tfrac12\\{O, \\partial_i H\\}`,
+optionally site-projected, against ``dH/dk_j``), as the dense routes, to
 ``response.do_Hall``'s :func:`berry_curvature_k` + :func:`berry_occupation_sum` (Fermi scan, kept
 ``(nk_local, esize)`` for the bxsf, as dense) and :func:`smear_sigma_block` (AC, kept
 ``(esize,)``).  Interband sums over every state: ``needs = {'full_spectrum'}``.
@@ -74,6 +75,13 @@ class _BerryHall(MeshProperty):
         from ..operators import projection_operator
 
         self.P = None if self.proj is None else projection_operator(self.data_controller, self.proj)
+        if self.P is not None and self.components:
+            if self.engine.dipole_curvature_active(self._observable(self.components[0])[0]):
+                raise NotImplementedError(
+                    'sparse %s: the derivative form of the position dipoles has no counterpart '
+                    "for a projected current; use gradient_and_momenta(dipole_curvature='kubo')"
+                    % self.method
+                )
         attr['eminH'], attr['emaxH'] = self.engine._clamp_to_projectable(
             self.method, attr['eminH'], attr['emaxH']
         )
@@ -85,40 +93,69 @@ class _BerryHall(MeshProperty):
         self._sigma = {c: np.zeros(attr['esizeH'], dtype=complex) for c in self.components}
         return True
 
-    def _pairs(self, kp: KPoint, component: tuple[int, ...]):
-        """``(J, J_ac)`` for one component; ``J_ac`` is the unprojected current."""
-        from ...response.do_Hall import current_operator, project_current
-
-        i = component[0]
+    def _observable(self, component: tuple[int, ...]) -> tuple[str, tuple[int, ...]]:
+        """Observable and component indices of a tensor row ``(i, j)`` or ``(i, j, s)``."""
         if self.operator is None:
-            return kp.dhk[i], kp.dhk[i]
-        current = current_operator(self.operator[component[2]], kp.dhk[i])
-        projected = current if self.P is None else project_current(self.P, current)
-        return projected, current
+            return 'charge_current', (component[0], component[1])
+        observable = 'spin_current' if self.operator_key == 'Sj' else 'orbital_current'
+        return observable, (component[2], component[0], component[1])
 
     def on_k(self, kp: KPoint) -> None:
         from ...response.do_Hall import (
+            BERRY_CUTOFF,
             berry_curvature_k,
             berry_occupation_sum,
             occupations,
             smear_sigma_block,
         )
-        from ...utils.perturb_split import perturb_split
+        from ...response.kubo_operators import band_pair_k, states_in_window, term_window_top
 
         attr = self.data_controller.data_attributes
         E = kp.E[None]
         widths = kp.delta_all[None]
+        operator = self.operator
+        if self.operator_key == 'Lj' and self.engine.orbital_sphere_active():
+            operator = self.engine.orbital_operator_at(kp)
         for component in self._om:
-            j = component[1]
-            current, current_ac = self._pairs(kp, component)
-            jk, pk = perturb_split(current, kp.dhk[j], kp.V, kp.degen)
+            observable, indices = self._observable(component)
+            # window of the filtered states: the static term (Berry curvature) and the AC term
+            inside = states_in_window(kp.E, term_window_top(self.data_controller, observable))
+            inside_ac = states_in_window(
+                kp.E, term_window_top(self.data_controller, observable, dynamic=True)
+            )
+            jk, pk = band_pair_k(
+                observable,
+                indices,
+                kp.dhk,
+                kp.V,
+                kp.degen,
+                operator,
+                self.P,
+                inside_window=inside,
+            )
             Om_n = berry_curvature_k(kp.E, jk, pk, attr['deltaH'])
+            correction = self.engine.position_curvature_at(
+                kp, observable, indices, attr['deltaH'], BERRY_CUTOFF, self.operator, self.P, inside
+            )
+            if correction is not None:
+                Om_n = Om_n + correction
             self._om[component][(kp.ispin, kp.ik)] = berry_occupation_sum(
                 E, widths, Om_n[None], self.ene, attr['smearing']
             )[0]
             if self.do_ac:
-                if current_ac is not current:
-                    jk, pk = perturb_split(current_ac, kp.dhk[j], kp.V, kp.degen)
+                if (self.P is not None and operator is not None) or (
+                    inside_ac is not None and inside is None
+                ):
+                    # the AC route takes the unprojected current, and the window of its term
+                    jk, pk = band_pair_k(
+                        observable,
+                        indices,
+                        kp.dhk,
+                        kp.V,
+                        kp.degen,
+                        operator,
+                        inside_window=inside_ac,
+                    )
                 fn = occupations(E, widths, attr)
                 # the dense floor of the pair widths (models without a finite shift)
                 pair_widths = np.maximum(kp.delta2[None], self.width_floor)

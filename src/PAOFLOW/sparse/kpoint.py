@@ -12,7 +12,7 @@ makes ``m = nawf``, admitted only while ``nawf <= DENSE_N_MAX``. With dense oper
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -115,12 +115,21 @@ class KPoint:
         Degenerate groups whose ``V`` columns the mesh pass already rotated into a joint
         ``dH/dk_l`` eigenbasis, except on ``parts`` (``mesh._band_diagonal_velocities``).
 
+    Attributes
+    ----------
+    position_dipoles : callable or None
+        ``() -> d(k)`` ``(3, nawf, nawf)``, set by the mesh pass when the velocity carries the
+        position dipoles (the same ``d(k)`` as ``dhk``); read by the derivative form of the Berry
+        curvature (:meth:`~PAOFLOW.sparse.engine.SparseEngine.position_curvature_at`).
+
     Notes
     -----
     Members follow the dense conventions, one k at a time, so dense per-k kernel bodies apply
     unchanged: ``degen`` ~ ``degen[ispin][ik]``, ``pksp`` ~
     :func:`~PAOFLOW.hamiltonian.do_momentum.momentum_k`, ``delta2`` ~ ``deltakp2[ik]``.
     """
+
+    position_dipoles: Callable[[], np.ndarray] | None = None
 
     def __init__(
         self,

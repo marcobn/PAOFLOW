@@ -43,10 +43,16 @@ def velocity_products_k(dH_i, dH_j, v_k: np.ndarray, degen: list) -> np.ndarray:
         each degenerate group (:func:`perturb_split`).  For ``i != j`` this
         is not ``velkp_i * velkp_j`` at a degeneracy, where ``velkp_j`` is
         resolved by ``dH_j`` instead.
-    """
-    from ..utils.perturb_split import perturb_split
 
-    op1, op2 = perturb_split(dH_i, dH_j, v_k, degen)
+    Notes
+    -----
+    The pair is the charge-current pair of
+    :func:`~PAOFLOW.response.kubo_operators.band_pair_k` (``dH_i`` the current, ``dH_j`` the
+    field), the band matrices of every linear-response route.
+    """
+    from .kubo_operators import band_pair_k
+
+    op1, op2 = band_pair_k('charge_current', (0, 1), (dH_i, dH_j), v_k, degen)
     return np.diagonal(op1 * op2)
 
 

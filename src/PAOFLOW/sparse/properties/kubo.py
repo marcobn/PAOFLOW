@@ -8,7 +8,9 @@ functions follow.
 
 Band sums run over the bands below the well-projected top (``SparseEngine._projectable_top``), at
 most the projectable count, where the dense default takes ``bnd`` bands at every k-point; an
-explicit ``bands`` is used as given.
+explicit ``bands`` is used as given. With ``pao_hamiltonian(filtered_states='window')`` they run
+over the states below the window top of the term, or over every state for the static charge
+current, as the dense :func:`~PAOFLOW.response.kubo_operators.physical_bands`.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ class _Kubo(MeshProperty):
     """What the two Kubo properties share: operators, components and the band count."""
 
     needs = frozenset({'full_spectrum'})
+    #: optical (finite-frequency) response: selects the window of the filtered states of the term
+    dynamic = False
 
     def _setup(
         self,
@@ -69,19 +73,46 @@ class _Kubo(MeshProperty):
         if base is not None:
             adhoc = self.data_controller.data_attributes['adhoc_SO']
             self.base = self.engine.require_operator(base, self.method, adhoc_SO=adhoc)
+        if (
+            self.projector is not None
+            and 'intrinsic' in getattr(self, 'terms', ())
+            and self.engine.dipole_curvature_active(self.observable)
+        ):
+            raise NotImplementedError(
+                'sparse %s: the derivative form of the position dipoles has no counterpart for a '
+                "projected current; use gradient_and_momenta(dipole_curvature='kubo')" % self.method
+            )
         return True
+
+    def _window_top(self) -> float | None:
+        """Window top of the filtered states for the term, or ``None`` (every state)."""
+        from ...response.kubo_operators import term_window_top
+
+        return term_window_top(self.data_controller, self.observable, self.dynamic)
 
     def _nbands(self, kp: KPoint) -> int:
         """Bands of the sums at this k-point (see the module docstring)."""
+        from ...response.kubo_operators import window_top
+
         if self.bands is not None:
             return max(1, min(int(self.bands), kp.nstates))
+        if window_top(self.data_controller) is not None:
+            # pao_hamiltonian(filtered_states='window'): the states below the window top of the
+            # term, or every state for the geometric ones (the dense physical_bands)
+            top = self._window_top()
+            if top is None:
+                return kp.nstates
+            return max(1, min(int(np.count_nonzero(kp.E < top)), kp.nstates))
         nb = min(int(self.engine._bnd_projectable), kp.nstates)
         ptop = self.engine._projectable_top()
         return nb if ptop is None else min(nb, int(np.searchsorted(kp.E, ptop)))
 
     def _band_matrices(self, kp: KPoint, indices: tuple[int, ...], nb: int):
-        from ...response.kubo_operators import band_matrices_k
+        from ...response.kubo_operators import OBSERVABLES, band_matrices_k, states_in_window
 
+        base = self.base
+        if OBSERVABLES[self.observable].base == 'Lj' and self.engine.orbital_sphere_active():
+            base = self.engine.orbital_operator_at(kp)
         response, field = band_matrices_k(
             self.observable,
             indices,
@@ -89,9 +120,10 @@ class _Kubo(MeshProperty):
             kp.V,
             kp.degen,
             kp.E,
-            self.base,
+            base,
             self.projector,
             self.operator,
+            states_in_window(kp.E, self._window_top()),
         )
         return response[:nb, :nb], field[:nb, :nb]
 
@@ -147,6 +179,7 @@ class KuboResponse(_Kubo):
     def on_k(self, kp: KPoint) -> None:
         from ...response import kubo_kernels as kernels
         from ...response.kubo_bastin import occupation_sum
+        from ...response.kubo_operators import states_in_window
 
         nb = self._nbands(kp)
         energies = kp.E[None, :nb]
@@ -163,6 +196,19 @@ class KuboResponse(_Kubo):
                 omega = -kernels.berry_curvature(
                     kp.E[:nb], response, field, self.regulariser, 1.0e-12
                 )
+                correction = self.engine.position_curvature_at(
+                    kp,
+                    self.observable,
+                    indices,
+                    self.regulariser,
+                    1.0e-12,
+                    self.base,
+                    self.projector,
+                    states_in_window(kp.E, self._window_top()),
+                    nb,
+                )
+                if correction is not None:
+                    omega = omega - correction  # omega is minus the curvature
                 local['intrinsic'] += occupation_sum(
                     energies, kp.delta_all[None, :nb], omega[None], self.mu, self.kT, smearing
                 )
@@ -194,6 +240,7 @@ class KuboOpticalResponse(_Kubo):
     """
 
     method = 'kubo_optical_response'
+    dynamic = True
     label = 'Kubo-Greenwood optical response'
 
     def __init__(

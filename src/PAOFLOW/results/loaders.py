@@ -481,8 +481,22 @@ def load_hall(ref: DatasetRef, root: str, options: dict) -> Dataset:
 
 ORBITAL = re.compile(r'^(?P<element>[A-Z][a-z]?)(?P<site>\d+)_(?P<n>\d)(?P<l>[spdf])(?P<m>\w*)$')
 
+#: Channel of the sphere PDOS: atom and ``l`` (``Si1_p``); the rest is ``interstitial``.
+SPHERE_CHANNEL = re.compile(r'^(?P<element>[A-Z][a-z]?)(?P<site>\d+)_(?P<l>[spdfghik])$')
+
 
 def _pdos_key(label: str, grouping: str) -> str:
+    if label == 'interstitial':
+        return label
+    sphere = SPHERE_CHANNEL.match(label)
+    if sphere:
+        element, site, l = sphere.group('element', 'site', 'l')
+        return {
+            'channel': '%s%s %s' % (element, site, l),
+            'site': element + site,
+            'element': element,
+            'element and l': '%s %s' % (element, l),
+        }[grouping]
     match = ORBITAL.match(label)
     if not match:
         name = 'orbital %s' % label if label.isdigit() else label
@@ -500,10 +514,14 @@ def _pdos_key(label: str, grouping: str) -> str:
 def load_pdos(ref: DatasetRef, root: str, options: dict) -> Dataset:
     dataset = _new(ref)
     labels = ref.labels
+    sphere = ref.kind == 'sphere_pdos' and any(SPHERE_CHANNEL.match(label) for label in labels)
     structured = any(ORBITAL.match(label) for label in labels)
-    groupings = (
-        ['element and l', 'element', 'site', 'shell', 'orbital'] if structured else ['orbital']
-    )
+    if sphere:
+        groupings = ['element and l', 'element', 'site', 'channel']
+    elif structured:
+        groupings = ['element and l', 'element', 'site', 'shell', 'orbital']
+    else:
+        groupings = ['orbital']
     grouping = _choice(options, 'group', 'Group by', groupings, groupings[0])
     _option(dataset, 'group', 'Group by', groupings, grouping)
     displays = ['lines', 'stacked']
@@ -539,10 +557,13 @@ def load_pdos(ref: DatasetRef, root: str, options: dict) -> Dataset:
         role = 'neutral' if key.startswith('other') else CATEGORICAL[order.index(key) % 8]
         meta = {'stack': 'pdos'} if display == 'stacked' else {}
         dataset.series.append(Series(key, energy, sums[key], role=role, meta=meta))
-    total = os.path.join(
-        _path(root, ref.folder),
-        re.sub(r'^.*_pdos(dk)?_', r'pdos\1_sum_', os.path.basename(ref.files[0])),
-    )
+    first = os.path.basename(ref.files[0])
+    if ref.kind == 'sphere_pdos':
+        # the spheres and the interstitial add up to the DOS
+        total = 'dos%s_%s.dat' % ('dk' if 'pdosdk' in first else '', ref.group.get('spin', '0'))
+    else:
+        total = re.sub(r'^.*_pdos(dk)?_', r'pdos\1_sum_', first)
+    total = os.path.join(_path(root, ref.folder), total)
     if os.path.isfile(total):
         data, _ = read_columns(total)
         if data.shape[0]:

@@ -42,7 +42,9 @@ All the Hamiltonian terms act on `HRs`. Call them before `interpolated_hamiltoni
   - `Lj` comes from `orbital_operator`:
     - fully relativistic runs: J − S in the |j m_j⟩ basis;
     - ad hoc spin-orbit runs: real harmonics in block order;
-    - scalar runs: real harmonics.
+    - scalar runs: real harmonics (both with PAOFLOW's orbital signs since 16 Dec 2026, item 2 below).
+    - `orbital_operator(method='sphere')` does not change it: the fields, `orbital_moment` and
+      `orbital_magnetization` keep this atomic `Lj` ([sphere orbital operator](orbital-operator-plan.md)).
   - Models carry no orbital labels. Pass `orbital_angular_momentum=(Lx, Ly, Lz)` or use `orbital=False`.
 - **Spin.**
   - A spin-degenerate run is doubled to spinors automatically by `magnetic_field`.
@@ -185,6 +187,18 @@ the branch nearest the adiabatic one; |R_s| needs no unfolding.
    - `soc_p_ps` was Hermitian but not L·S off the z axis.
    - All four now place the generic L·S block, `_shell_soc_block`. It is equal to the independent `soc_d_spds` and to
      every p kernel.
+   - **Sign of L_x and L_y (fixed 16 Dec 2026).** The matrices of the kernels and of the scalar and ad hoc `Lj`
+     (`build_L_from_orb`) were written for harmonics with p_x ∝ +x, p_y ∝ +y. PAOFLOW's orbitals are Quantum
+     ESPRESSO's, with an extra −1 on odd |m| (`calc_ylmg`, `pao_orbital_signs`). L_x and L_y therefore had the
+     opposite sign (L_z was right; the f block had a third convention). The L·S spectrum does not depend on it:
+     flipping L_x and L_y is a rotation of the spins by π about z. The spin textures do: on GaAs the ad hoc texture
+     was the fully relativistic one with S_x, S_y reversed (correlation −0.997), and is now the same
+     (+0.997 in every component; `validation/orbital_sphere_operator_2026-12-15`). `_angular_momentum_matrices`
+     now applies the orbital signs, every hand-written kernel places the generic block, and `build_L_from_orb`
+     reads the same matrices. Unchanged: bands, DOS, S_z observables (spin Hall σ^z), the example07 references.
+     Changed: in-plane spin and orbital textures, the orbital Edelstein response, x/y orbital Hall components and
+     the orbital Zeeman term of a transverse field in scalar and ad hoc runs, and the spin off-diagonal blocks of
+     a written ad hoc Hamiltonian.
 3. **`doubling_Hamiltonian` and model positions.**
    - The replica of a model's `tau` (alat units) was shifted in bohr.
    - `Dnm` was extended block-diagonally, zero between the replicas. The D_nm velocity term then had a band-diagonal

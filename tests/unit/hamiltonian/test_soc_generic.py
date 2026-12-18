@@ -169,3 +169,38 @@ def test_generic_extended_pt_layout():
 def test_generic_norb_mismatch_raises():
     with pytest.raises(ValueError, match='does not match norb'):
         build_generic_soc(0.0, 0.0, [0, 1], norb=99)
+
+
+def test_kernel_on_the_z_axis_is_l_dot_s_of_the_orbital_matrices():
+    """theta = phi = 0: the kernel of every shell is L.S with S = sigma/2 and the matrices of
+    _angular_momentum_matrices (PAOFLOW's orbitals, odd-|m| signs included)."""
+    from PAOFLOW.hamiltonian.do_spin_orbit import _angular_momentum_matrices, _shell_soc_block
+
+    pauli = (
+        np.array([[0, 1], [1, 0]], dtype=complex),
+        np.array([[0, -1j], [1j, 0]], dtype=complex),
+        np.array([[1, 0], [0, -1]], dtype=complex),
+    )
+    for l in (1, 2, 3):
+        matrices = _angular_momentum_matrices(l)
+        expected = sum(0.5 * np.kron(s, m) for s, m in zip(pauli, matrices))
+        np.testing.assert_allclose(_shell_soc_block(0.0, 0.0, l), expected, atol=1e-14)
+        # the p orbitals are (p_z, p_x, p_y) with p_x ~ -x, p_y ~ -y: <p_y|L_x|p_z> = +i
+        if l == 1:
+            assert matrices[0][2, 0] == 1j and matrices[2][1, 2] == -1j
+
+
+def test_scalar_orbital_operator_takes_the_spin_orbit_matrices():
+    """build_L_from_orb (the scalar and ad-hoc Lj) and the L.S kernels share one set of matrices."""
+    from PAOFLOW.hamiltonian.do_spin_orbit import _angular_momentum_matrices
+    from PAOFLOW.topology.j_matrix import build_L_from_orb
+
+    labels = ['s', 'p_z', 'p_x', 'p_y', 'd_3z2_r2', 'd_zx', 'd_yz', 'd_x2_y2', 'd_xy']
+    orb = [(0, labels + ['s', 'p_z', 'p_x', 'p_y'])]
+    for pol in range(3):
+        operator, n = build_L_from_orb(orb, pol)
+        assert n == 13
+        np.testing.assert_array_equal(operator[1:4, 1:4], _angular_momentum_matrices(1)[pol])
+        np.testing.assert_array_equal(operator[4:9, 4:9], _angular_momentum_matrices(2)[pol])
+        np.testing.assert_array_equal(operator[10:13, 10:13], _angular_momentum_matrices(1)[pol])
+        np.testing.assert_array_equal(operator[1:4, 10:13], 0)  # no block between 3p and 4p

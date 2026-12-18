@@ -87,8 +87,9 @@ def test_adhoc_orbital_operator_builds_L_for_the_extended_basis():
         arrays, {'dftSO': True, 'adhoc_SO': True, 'nawf': 38, 'abort_on_exception': True}
     )
     fake = SimpleNamespace(
-        data_controller=controller, _engine=None, report_exception=report, comm=None
+        data_controller=controller, _engine=None, report_exception=report, comm=None, rank=0
     )
+    fake._atomic_orbital_operator = lambda adhoc: PAOFLOW._atomic_orbital_operator(fake, adhoc)
     PAOFLOW.orbital_operator(fake, adhoc_SO=True)
     lj = arrays['Lj']
     up = np.array([build_L_from_orb(arrays['orb_atom'], pol)[0] for pol in range(3)])

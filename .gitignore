@@ -1,4 +1,5 @@
 tests/integration/qe/_assets/
+run_tests_locally.shZ
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

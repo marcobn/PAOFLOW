@@ -1,8 +1,18 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from mpi4py import MPI
 
+if TYPE_CHECKING:
+    from ..DataController import DataController
+
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
+
+#: Pairs with :math:`\varepsilon_{nm}^2 + \delta^2` below this (eV^2) are left out of the Berry sums.
+BERRY_CUTOFF = 1.0e-4
 
 
 def hall_settings(data_controller, tensor_key, tensor, emin, emax, ne, delta, fermi_up, fermi_dw):
@@ -52,7 +62,7 @@ def do_spin_Hall(data_controller, twoD, do_ac, P):
           Fermi energy.
         - When ``do_ac``: ``ac_shcr_{...}.dat`` and ``ac_shci_{...}.dat``.
     """
-    from ..utils.perturb_split import perturb_split
+    from .kubo_operators import band_pair_arrays, term_window_top
 
     arry, attr = data_controller.data_dicts()
 
@@ -70,36 +80,24 @@ def do_spin_Hall(data_controller, twoD, do_ac, P):
     if rank == 0 and attr['verbose']:
         print('Writing bxsf files for Spin Berry Curvature')
 
-    snktot, _, nawf, _, nspin = arry['dHksp'].shape
     for n in range(s_tensor.shape[0]):
         ipol = s_tensor[n][0]
         jpol = s_tensor[n][1]
         spol = s_tensor[n][2]
-        Sj = arry['Sj'][spol]
-        # ----------------------------------------------
-        # Compute the spin current operator j^l_n,m(k)
-        # ----------------------------------------------
-        # The spin current is built one k-point at a time to avoid holding a
-        # full (snktot,nawf,nawf,nspin) temporary alongside the two outputs.
-        jksp_is = np.empty((snktot, nawf, nawf, nspin), dtype=complex)
-        pksp_j = np.empty((snktot, nawf, nawf, nspin), dtype=complex)
-        for ik in range(snktot):
-            for ispin in range(nspin):
-                dHk = arry['dHksp'][ik, ipol, :, :, ispin]
-                jdHk = current_operator(Sj, dHk)
-                jksp_is[ik, :, :, ispin], pksp_j[ik, :, :, ispin] = perturb_split(
-                    project_current(P, jdHk),
-                    arry['dHksp'][ik, jpol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-        dHk = jdHk = None
+        indices = (spol, ipol, jpol)
 
-        # ---------------------------------
-        # Compute spin Berry curvature...
-        # ---------------------------------
-        ene, shc, Om_k = do_Berry_curvature(data_controller, jksp_is, pksp_j)
-        jksp_is = pksp_j = None
+        # ---------------------------------------------------------------
+        # Spin Berry curvature of the spin current j^s_i = {S_s, v_i}/2
+        # ---------------------------------------------------------------
+        # legacy_matmul: this route formed its current with @ (response-engine.md, step 2)
+        ene, shc, Om_k = berry_curvature_component(
+            data_controller,
+            'spin_current',
+            indices,
+            P,
+            legacy_matmul=True,
+            window_top=term_window_top(data_controller, 'spin_current'),
+        )
 
         cgs_conv = hall_conversion(data_controller, twoD)
         names = hall_file_names('spin', ipol, jpol, spol)
@@ -107,19 +105,15 @@ def do_spin_Hall(data_controller, twoD, do_ac, P):
         ene = shc = Om_k = None
 
         if do_ac:
-            jksp_js = np.empty((snktot, nawf, nawf, nspin), dtype=complex)
-            pksp_i = np.empty((snktot, nawf, nawf, nspin), dtype=complex)
-            for ik in range(snktot):
-                for ispin in range(nspin):
-                    dHk = arry['dHksp'][ik, ipol, :, :, ispin]
-                    jksp_js[ik, :, :, ispin], pksp_i[ik, :, :, ispin] = perturb_split(
-                        current_operator(Sj, dHk),
-                        arry['dHksp'][ik, jpol, :, :, ispin],
-                        arry['v_k'][ik, :, :, ispin],
-                        arry['degen'][ispin][ik],
-                    )
-            dHk = None
-
+            # the AC route reads spin 0 of the unprojected current
+            jksp_js, pksp_i = band_pair_arrays(
+                data_controller,
+                'spin_current',
+                indices,
+                spins=[0],
+                legacy_matmul=True,
+                window_top=term_window_top(data_controller, 'spin_current', dynamic=True),
+            )
             ene, sigxy = do_ac_conductivity(data_controller, jksp_js, pksp_i, ipol, jpol)
             jksp_js = pksp_i = None
             write_ac_outputs(data_controller, names, ene, sigxy, cgs_conv)
@@ -156,7 +150,7 @@ def do_orbital_Hall(data_controller, twoD, do_ac, P):
           Fermi energy.
         - When ``do_ac``: ``ac_ohcr_{...}.dat`` and ``ac_ohci_{...}.dat``.
     """
-    from ..utils.perturb_split import perturb_split
+    from .kubo_operators import band_pair_arrays, term_window_top
 
     arry, attr = data_controller.data_dicts()
 
@@ -178,26 +172,18 @@ def do_orbital_Hall(data_controller, twoD, do_ac, P):
         ipol = o_tensor[n][0]
         jpol = o_tensor[n][1]
         spol = o_tensor[n][2]
-        # ----------------------------------------------
-        # Compute the orbital current operator j^l_n,m(k)
-        # ----------------------------------------------
-        jdHksp = do_orbital_current(data_controller, spol, ipol)
-        jksp_is = np.empty_like(jdHksp)
-        pksp_j = np.empty_like(jdHksp)
-        for ik in range(jdHksp.shape[0]):
-            for ispin in range(jdHksp.shape[3]):
-                jksp_is[ik, :, :, ispin], pksp_j[ik, :, :, ispin] = perturb_split(
-                    project_current(P, jdHksp[ik, :, :, ispin]),
-                    arry['dHksp'][ik, jpol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-        jdHksp = None
+        indices = (spol, ipol, jpol)
 
-        # ---------------------------------
-        # Compute orbital Berry curvature...
-        # ---------------------------------
-        ene, ohc, Om_k = do_Berry_curvature(data_controller, jksp_is, pksp_j)
+        # ------------------------------------------------------------------
+        # Orbital Berry curvature of the orbital current j^l_i = {L_l, v_i}/2
+        # ------------------------------------------------------------------
+        ene, ohc, Om_k = berry_curvature_component(
+            data_controller,
+            'orbital_current',
+            indices,
+            P,
+            window_top=term_window_top(data_controller, 'orbital_current'),
+        )
 
         cgs_conv = hall_conversion(data_controller, twoD)
         cgs_conv *= orbital_spin_degeneracy(attr)
@@ -206,20 +192,16 @@ def do_orbital_Hall(data_controller, twoD, do_ac, P):
         ene = ohc = Om_k = None
 
         if do_ac:
-            jdHksp = do_orbital_current(data_controller, spol, ipol)
-            jksp_js = np.empty_like(jdHksp)
-            pksp_i = np.empty_like(jdHksp)
-            for ik in range(jdHksp.shape[0]):
-                for ispin in range(jdHksp.shape[3]):
-                    jksp_js[ik, :, :, ispin], pksp_i[ik, :, :, ispin] = perturb_split(
-                        jdHksp[ik, :, :, ispin],
-                        arry['dHksp'][ik, jpol, :, :, ispin],
-                        arry['v_k'][ik, :, :, ispin],
-                        arry['degen'][ispin][ik],
-                    )
-            jdHksp = None
-
+            # the AC route reads spin 0 of the unprojected current
+            jksp_js, pksp_i = band_pair_arrays(
+                data_controller,
+                'orbital_current',
+                indices,
+                spins=[0],
+                window_top=term_window_top(data_controller, 'orbital_current', dynamic=True),
+            )
             ene, sigxy = do_ac_conductivity(data_controller, jksp_js, pksp_i, ipol, jpol)
+            jksp_js = pksp_i = None
             write_ac_outputs(data_controller, names, ene, sigxy, cgs_conv)
 
 
@@ -253,7 +235,7 @@ def do_anomalous_Hall(data_controller, do_ac: bool, twoD: bool = False) -> None:
           Fermi energy.
         - When ``do_ac``: ``MCDr_{...}.dat`` and ``MCDi_{...}.dat``.
     """
-    from ..utils.perturb_split import perturb_split
+    from .kubo_operators import band_pair_arrays, term_window_top
 
     arry, attr = data_controller.data_dicts()
 
@@ -274,21 +256,15 @@ def do_anomalous_Hall(data_controller, do_ac: bool, twoD: bool = False) -> None:
     for n in range(a_tensor.shape[0]):
         ipol = a_tensor[n][0]
         jpol = a_tensor[n][1]
+        indices = (ipol, jpol)
 
-        dks = arry['dHksp'].shape
-        pksp_i = np.zeros((dks[0], dks[2], dks[3], dks[4]), order='C', dtype=complex)
-        pksp_j = np.zeros_like(pksp_i)
-
-        for ik in range(dks[0]):
-            for ispin in range(dks[4]):
-                pksp_i[ik, :, :, ispin], pksp_j[ik, :, :, ispin] = perturb_split(
-                    arry['dHksp'][ik, ipol, :, :, ispin],
-                    arry['dHksp'][ik, jpol, :, :, ispin],
-                    arry['v_k'][ik, :, :, ispin],
-                    arry['degen'][ispin][ik],
-                )
-
-        ene, ahc, Om_k = do_Berry_curvature(data_controller, pksp_i, pksp_j)
+        # geometric: every state (term_window_top is None for the static charge current)
+        ene, ahc, Om_k = berry_curvature_component(
+            data_controller,
+            'charge_current',
+            indices,
+            window_top=term_window_top(data_controller, 'charge_current'),
+        )
 
         cgs_conv = hall_conversion(data_controller, twoD)
         names = hall_file_names('anomalous', ipol, jpol)
@@ -296,6 +272,13 @@ def do_anomalous_Hall(data_controller, do_ac: bool, twoD: bool = False) -> None:
         ene = ahc = Om_k = None
 
         if do_ac:
+            pksp_i, pksp_j = band_pair_arrays(
+                data_controller,
+                'charge_current',
+                indices,
+                spins=[0],
+                window_top=term_window_top(data_controller, 'charge_current', dynamic=True),
+            )
             ene, sigxy = do_ac_conductivity(data_controller, pksp_i, pksp_j, ipol, jpol)
             write_ac_outputs(data_controller, names, ene, sigxy, cgs_conv)
 
@@ -307,15 +290,24 @@ def current_operator(O, dH):
 
     Notes
     -----
-    Written with ``@`` so it serves ndarrays (``do_spin_Hall``) and the
-    sparse backend's CSR matrices alike.
+    :func:`~PAOFLOW.response.kubo_operators.current_operator` with ``@`` (``legacy_matmul``), as
+    this function was written; it serves ndarrays and the sparse backend's CSR matrices alike.
     """
-    return 0.5 * (O @ dH + dH @ O)
+    from .kubo_operators import current_operator as kubo_current_operator
+
+    return kubo_current_operator(O, dH, legacy_matmul=True)
 
 
 def project_current(P, J):
-    """Site projection :math:`\\tfrac12 (P J + J P)` of a current operator."""
-    return 0.5 * (P @ J + J @ P)
+    """Site projection :math:`\\tfrac12 (P J + J P)` of a current operator.
+
+    Notes
+    -----
+    :func:`~PAOFLOW.response.kubo_operators.project_operator`, kept under this name.
+    """
+    from .kubo_operators import project_operator
+
+    return project_operator(P, J)
 
 
 _HALL_FILES = {
@@ -445,7 +437,119 @@ def do_Berry_curvature(data_controller, jksp, pksp):
         Om_znkaux[ik] = berry_curvature_k(
             arrays['E_k'][ik, :, 0], jksp[ik, :, :, 0], pksp[ik, :, :, 0], deltap
         )
+    return berry_integral(data_controller, Om_znkaux)
 
+
+def berry_curvature_component(
+    data_controller: DataController,
+    observable: str,
+    indices: tuple[int, ...],
+    projector: np.ndarray | None = None,
+    legacy_matmul: bool = False,
+    window_top: float | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """:func:`do_Berry_curvature` of one component, band pairs formed one k-point at a time.
+
+    Parameters
+    ----------
+    data_controller : DataController
+        As :func:`do_Berry_curvature`; also reads ``dHksp``, ``v_k``, ``degen`` and ``Sj`` /
+        ``Lj``.
+    observable : {'charge_current', 'spin_current', 'orbital_current'}
+        Key of :data:`~PAOFLOW.response.kubo_operators.OBSERVABLES`.
+    indices : tuple of int
+        ``(current, field)`` or ``(spin or orbital, current, field)``.
+    projector : np.ndarray, shape ``(nawf, nawf)``, optional
+        Orbital projector of the current.
+    legacy_matmul : bool
+        Form the current with ``@`` (``spin_Hall``; see
+        :func:`~PAOFLOW.response.kubo_operators.band_pair_k`).
+    window_top : float, optional
+        Window top of the filtered states for this term
+        (:func:`~PAOFLOW.response.kubo_operators.term_window_top`, eV): the current becomes
+        :math:`J_W` and the sums stop below it. ``None`` keeps every state.
+
+    Returns
+    -------
+    (ene, value, Om_zk) : tuple
+        As :func:`do_Berry_curvature`.
+
+    Raises
+    ------
+    NotImplementedError
+        A projected current with the derivative form of the dipoles (raised on every rank before
+        the k loop).
+
+    Notes
+    -----
+    The pairs are those of :func:`~PAOFLOW.response.kubo_operators.band_pair` for spin channel
+    0, the only one :func:`do_Berry_curvature` reads; no ``(nk, nawf, nawf)`` array is stored.
+    With position dipoles in the velocity the charge and spin currents take the derivative form
+    (``gradient_and_momenta(dipole_curvature='derivative')``, the default):
+    :func:`~PAOFLOW.response.kubo_operators.position_curvature` is added at every k-point.
+    """
+    from .kubo_operators import band_pair, dipole_curvature_applies, position_curvature
+
+    arrays, attributes = data_controller.data_dicts()
+    snktot, _, nbands, _ = arrays['v_k'].shape
+    Om_znkaux = np.zeros((snktot, nbands), dtype=float)
+    deltap = attributes['deltaH']
+    # spin_Hall without shc_proj passes the identity: no projection
+    site_projector = projector
+    if projector is not None and np.array_equal(projector, np.eye(projector.shape[0])):
+        site_projector = None
+    if site_projector is not None and dipole_curvature_applies(attributes, observable):
+        raise NotImplementedError(
+            'the derivative form of the position dipoles has no counterpart for a projected '
+            "current (shc_proj); use gradient_and_momenta(dipole_curvature='kubo')"
+        )
+    for ik in range(snktot):
+        jk, pk = band_pair(
+            data_controller,
+            observable,
+            indices,
+            ik,
+            0,
+            projector,
+            legacy_matmul=legacy_matmul,
+            window_top=window_top,
+        )
+        Om_znkaux[ik] = berry_curvature_k(arrays['E_k'][ik, :, 0], jk, pk, deltap)
+        correction = position_curvature(
+            data_controller,
+            observable,
+            indices,
+            ik,
+            0,
+            deltap,
+            BERRY_CUTOFF,
+            site_projector,
+            window_top,
+        )
+        if correction is not None:
+            Om_znkaux[ik] += correction
+    return berry_integral(data_controller, Om_znkaux)
+
+
+def berry_integral(
+    data_controller: DataController, Om_znkaux: np.ndarray
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Fermi-energy scan and Fermi-window map of a band-resolved Berry curvature (spin 0).
+
+    Parameters
+    ----------
+    data_controller : DataController
+        Reads ``E_k``, ``deltakp`` and the attributes of :func:`berry_energy_grid` and
+        :func:`berry_reduce`.
+    Om_znkaux : np.ndarray, shape ``(nk_local, nbands)``
+        :func:`berry_curvature_k` of every local k-point.
+
+    Returns
+    -------
+    (ene, value, Om_zk) : tuple
+        As :func:`do_Berry_curvature` (collective call).
+    """
+    arrays, attributes = data_controller.data_dicts()
     ene = berry_energy_grid(attributes)
     Om_zkaux = berry_occupation_sum(
         arrays['E_k'][:, :, 0], arrays['deltakp'][:, :, 0], Om_znkaux, ene, attributes['smearing']
@@ -826,6 +930,8 @@ def do_spin_current(data_controller, spol, ipol):
         :math:`j^{s_\\rm pol}_{nm}(\\mathbf{k}) =
         \\tfrac{1}{2}\\{S^{s_\\rm pol}, \\partial_{i_\\rm pol} H\\}_{nm}`.
     """
+    from .kubo_operators import current_operator as kubo_current_operator
+
     arry, attr = data_controller.data_dicts()
 
     Sj = arry['Sj'][spol]
@@ -835,9 +941,8 @@ def do_spin_current(data_controller, spol, ipol):
 
     for ispin in range(nspin):
         for ik in range(snktot):
-            jdHksp[ik, :, :, ispin] = 0.5 * (
-                np.dot(Sj, arry['dHksp'][ik, ipol, :, :, ispin])
-                + np.dot(arry['dHksp'][ik, ipol, :, :, ispin], Sj)
+            jdHksp[ik, :, :, ispin] = kubo_current_operator(
+                Sj, arry['dHksp'][ik, ipol, :, :, ispin]
             )
 
     return jdHksp
@@ -864,6 +969,8 @@ def do_orbital_current(data_controller, spol, ipol):
         :math:`j^{s_\\rm pol}_{nm}(\\mathbf{k}) =
         \\tfrac{1}{2}\\{L^{s_\\rm pol}, \\partial_{i_\\rm pol} H\\}_{nm}`.
     """
+    from .kubo_operators import current_operator as kubo_current_operator
+
     arry, attr = data_controller.data_dicts()
 
     Lj = arry['Lj'][spol]
@@ -873,9 +980,8 @@ def do_orbital_current(data_controller, spol, ipol):
 
     for ispin in range(nspin):
         for ik in range(snktot):
-            jdHksp[ik, :, :, ispin] = 0.5 * (
-                np.dot(Lj, arry['dHksp'][ik, ipol, :, :, ispin])
-                + np.dot(arry['dHksp'][ik, ipol, :, :, ispin], Lj)
+            jdHksp[ik, :, :, ispin] = kubo_current_operator(
+                Lj, arry['dHksp'][ik, ipol, :, :, ispin]
             )
 
     return jdHksp
