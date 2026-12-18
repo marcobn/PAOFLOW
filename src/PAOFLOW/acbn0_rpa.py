@@ -3,7 +3,9 @@ r"""Constrained static RPA screening of the ACBN0 monopole from the PAO bands.
 ``ACBN0(screening='rpa')`` replaces the Thomas-Fermi/Lindhard dielectric function of the
 monopole shift (:func:`PAOFLOW.ACBN0.screened_monopole_shift`) by the static
 independent-particle (RPA) dielectric function of the PAO bands, interband transitions
-included, without local fields (diagonal in G). Hartree atomic units, :math:`E_F = 0`.
+included. By default without local fields (diagonal in G, below); with ``local_fields`` the full
+matrix :math:`\varepsilon_{\mathbf G\mathbf G'}(\mathbf q)` is inverted (end of this docstring).
+Hartree atomic units, :math:`E_F = 0`.
 
 .. math::
 
@@ -51,6 +53,25 @@ The equations follow Adler, PR 126, 413 (1962) and Wiser, PR 129, 62 (1963) for
 :math:`\chi^0`. The sum over :math:`|M|^2` is evaluated through the k-summed tensor
 :math:`\Gamma` (:func:`gamma_tensor`), so the cost per q does not depend on the number of G
 vectors.
+
+Local fields (``local_fields=True``; README of the mACBN0 campaign, section 6, "v2"). The same
+tensor gives the whole matrix, :math:`\chi^0_{\mathbf G\mathbf G'} = (f\,\Gamma f^\dagger)_{\mathbf
+G\mathbf G'}`. With :math:`v^{1/2}_{\mathbf G} = \sqrt{4\pi}/|\mathbf q+\mathbf G|` and the
+symmetrised matrix
+
+.. math::
+
+    \tilde\varepsilon_{\mathbf G\mathbf G'} = \delta_{\mathbf G\mathbf G'}\bigl(1 + \lambda_c^2
+        F_L(|\mathbf q+\mathbf G|/2k_F)/|\mathbf q+\mathbf G|^2\bigr)
+        - v^{1/2}_{\mathbf G}\chi^0_{\mathbf G\mathbf G'}v^{1/2}_{\mathbf G'},
+
+the screened monopole sums :math:`x^\dagger\tilde\varepsilon^{-1}x`, with
+:math:`x_{\mathbf G} = v^{1/2}_{\mathbf G}\,e^{-i(\mathbf q+\mathbf G)\cdot\boldsymbol\tau}\,
+\tilde\rho(|\mathbf q+\mathbf G|)` and :math:`\boldsymbol\tau` the site of the shell
+(:func:`shell_site`). The Lindhard intraband term is homogeneous, hence diagonal. Without the
+off-diagonal elements of :math:`\chi^0` this is the diagonal formula above. At q = 0 the G = 0 row
+and column stay out of the sum, as without local fields: the head is the q = 0 cell, with
+:math:`\varepsilon_\infty` of :func:`velocity_head` (no local fields), and the wings are neglected.
 """
 
 from __future__ import annotations
@@ -622,6 +643,19 @@ def grid_indices(kcrys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return dims, idx
 
 
+def shell_site(name: str, orbitals: list, positions) -> np.ndarray:
+    """Site (bohr) of the Hubbard shell ``name`` = ``'<species>-<nl>'``: the first atom of the species,
+    on which :meth:`PAOFLOW.ACBN0.ACBN0._rpa_screening` takes the shell density.
+
+    ``orbitals`` as in :func:`evaluate`, ``(index, atom, species, l, m, label)``, atoms from 1.
+    """
+    species = name.rsplit('-', 1)[0]
+    atoms = sorted({atom for _, atom, elem, _, _, _ in orbitals if elem == species})
+    if not atoms:
+        raise KeyError(f'no atom of species {species!r} for the shell {name!r}')
+    return np.asarray(positions[atoms[0] - 1], dtype=float)
+
+
 def evaluate(data: dict, comm=None) -> dict:
     r"""Screened monopole shifts of the Hubbard shells (``ACBN0(screening='rpa')``).
 
@@ -649,6 +683,9 @@ def evaluate(data: dict, comm=None) -> dict:
           sensitivity checks only (0 with ``'lindhard'`` is the constrained Lindhard model).
         - ``'head'`` (optional): ``'velocity'`` (default, :func:`velocity_head`) or
           ``'finite_difference'``.
+        - ``'local_fields'`` (optional): ``False`` (default, diagonal in G), ``True`` (the full
+          matrix, see the module docstring) or ``'diagonal'`` (the matrix route with
+          :math:`\chi^0` cut to its diagonal: equal to ``False`` to rounding; a check).
     comm : mpi4py communicator, optional
         The q-points are distributed over its ranks; every rank returns the result.
 
@@ -660,7 +697,10 @@ def evaluate(data: dict, comm=None) -> dict:
         sum, scaled by ``'singular_weight'``). Also ``'eps_inf'`` (the head used), its tensor
         ``'eps_inf_tensor'`` and the two routes ``'eps_inf_velocity'``, ``'eps_inf_fd'``,
         ``'lambda_c'``, ``'q_c'``, ``'q_min'``, ``'n_q'``, ``'n_G'``, ``'shift_eV'`` (None without a
-        null space) and ``'eps_bins'`` (``|Q|`` bins, mean eps).
+        null space) and ``'eps_bins'`` (``|Q|`` bins, mean diagonal eps). ``'local_fields'``, and
+        with local fields ``'eps_q_min'``: the diagonal element :math:`\varepsilon_{00}` and the
+        macroscopic :math:`1/[\varepsilon^{-1}]_{00}` at the shortest q of the mesh (means over its
+        star), else None.
     """
     from .ACBN0 import lindhard_static
 
@@ -702,6 +742,10 @@ def evaluate(data: dict, comm=None) -> dict:
     k_f = np.pi * lam_c**2 / 4.0
     scale = float(data.get('interband_scale', 1.0))
     interband = scale * (1.0 - np.eye(nb)[None])
+    local_fields = data.get('local_fields', False)
+    if local_fields not in (False, True, 'diagonal'):
+        raise ValueError(f"local_fields must be False, True or 'diagonal', got {local_fields!r}")
+    full = bool(local_fields)
 
     # form factors of the cell
     orbitals = data['orbitals']
@@ -769,6 +813,8 @@ def evaluate(data: dict, comm=None) -> dict:
     )
 
     names = list(rho_tab)
+    taus = {name: shell_site(name, orbitals, data['positions']) for name in names} if full else {}
+    lfe_head = []  # (eps_00, 1/[eps^-1]_00) on the shortest q, with local fields
     scr = {name: 0.0 for name in names}
     bare = {name: 0.0 for name in names}
     n_G = 0
@@ -795,7 +841,7 @@ def evaluate(data: dict, comm=None) -> dict:
         Qs, qn = Qs[keep], qn[keep]
         F = cell_ff(Qs)
         f_pairs = pair_factors(F, blocks)
-        chi = np.zeros(qn.size)
+        chi = np.zeros((qn.size, qn.size), dtype=complex) if full else np.zeros(qn.size)
         for e, ct, p, ok in zip(eigs, cts, ps, valid):
             K = response_kernel(e, e[ikq], p, p[ikq], sigma, prefactor)
             K *= ok[:, :, None] & ok[ikq][:, None, :]
@@ -803,21 +849,40 @@ def evaluate(data: dict, comm=None) -> dict:
                 K_used = K * interband
             else:
                 K_used = K * (interband + np.eye(nb)[None])
-            chi += chi0_from_gamma(gamma_tensor_sites(ct, ct[ikq], K_used, blocks), f_pairs)
+            gamma = gamma_tensor_sites(ct, ct[ikq], K_used, blocks)
+            if full:
+                chi += f_pairs @ gamma @ np.conj(f_pairs).T
+            else:
+                chi += chi0_from_gamma(gamma, f_pairs)
             if abs(np.linalg.norm(qvec) - q_min) < 1e-8:
                 mask = 1.0 - np.eye(nb)[None]
                 Fq = cell_ff(qvec[None])[0]
                 head.append((np.linalg.norm(qvec), scale * chi0_direct(ct, ct[ikq], K, Fq, mask)))
-        eps = 1.0 - 4.0 * np.pi * chi / qn**2
+        intra = np.zeros(qn.size)
         if intraband == 'lindhard' and k_f > 0.0:
             with np.errstate(over='ignore'):  # k_f -> 0 in an insulator: x -> inf, F -> 0
                 x = qn / (2.0 * k_f)
-            eps += lam_c**2 * lindhard_static(x) / qn**2
+            intra = lam_c**2 * lindhard_static(x) / qn**2
+        eps = 1.0 - 4.0 * np.pi * (np.real(np.diag(chi)) if full else chi) / qn**2 + intra
+        if full:
+            if local_fields == 'diagonal':
+                chi = np.diag(np.diag(chi))
+            vh = np.sqrt(4.0 * np.pi) / qn
+            eps_t = np.diag(1.0 + intra) - vh[:, None] * chi * vh[None, :]
+            eps_t = 0.5 * (eps_t + np.conj(eps_t).T)
+            if abs(np.linalg.norm(qvec) - q_min) < 1e-8:
+                g0 = int(np.argmin(qn))
+                inv00 = np.real(np.linalg.inv(eps_t)[g0, g0])
+                lfe_head.append((float(eps[g0]), float(1.0 / inv00)))
         n_G += qn.size
         for name in names:
-            rt2 = np.interp(qn, q_fine, rho_tab[name]) ** 2
-            scr[name] += float(np.sum(4.0 * np.pi * rt2 / (qn**2 * eps)))
-            bare[name] += float(np.sum(4.0 * np.pi * rt2 / qn**2))
+            rt = np.interp(qn, q_fine, rho_tab[name])
+            if full:
+                xg = vh * np.exp(-1j * (Qs @ taus[name])) * rt
+                scr[name] += float(np.real(np.vdot(xg, np.linalg.solve(eps_t, xg))))
+            else:
+                scr[name] += float(np.sum(4.0 * np.pi * rt**2 / (qn**2 * eps)))
+            bare[name] += float(np.sum(4.0 * np.pi * rt**2 / qn**2))
         which = np.clip(np.digitize(qn, bins) - 1, 0, bins.size - 2)
         np.add.at(bin_sum, which, eps)
         np.add.at(bin_cnt, which, 1.0)
@@ -831,6 +896,7 @@ def evaluate(data: dict, comm=None) -> dict:
         bin_sum = comm.allreduce(bin_sum, op=MPI.SUM)
         bin_cnt = comm.allreduce(bin_cnt, op=MPI.SUM)
         head = [h for part in comm.allgather(head) for h in part]
+        lfe_head = [h for part in comm.allgather(lfe_head) for h in part]
 
     # heads of the q = 0 cell. head holds one chi0_inter per spin per shortest q.
     n_spin = len(eigs)
@@ -875,6 +941,8 @@ def evaluate(data: dict, comm=None) -> dict:
         'n_q': int(n_q),
         'n_G': int(n_G),
         'eps_bins': (0.5 * (bins[1:] + bins[:-1]), eps_bins),
+        'local_fields': local_fields,
+        'eps_q_min': tuple(float(v) for v in np.mean(lfe_head, axis=0)) if lfe_head else None,
     }
 
 

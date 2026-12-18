@@ -253,6 +253,68 @@ def test_evaluate_constraint_removes_hubbard_screening(tmp_path):
     assert out['lambda_c'] < 1e-10
 
 
+def test_local_fields_matrix_route_reduces_to_the_diagonal_formula(tmp_path):
+    """``local_fields='diagonal'`` (the matrix route with chi0 cut to its diagonal) equals the default."""
+    data, _ = _one_band_data(tmp_path, ef_shift=0.0)
+    data['intraband'] = 'rpa'  # the n = m terms from the band: chi0 has off-diagonal elements
+    ref = evaluate(data)
+    data['local_fields'] = 'diagonal'
+    diag = evaluate(data)
+    assert ref['local_fields'] is False and ref['eps_q_min'] is None
+    assert diag['F0_screened']['X-1s'] == pytest.approx(ref['F0_screened']['X-1s'], rel=1e-10)
+
+
+def test_local_fields_change_the_screening_only_through_the_off_diagonal_chi0(tmp_path):
+    data, _ = _one_band_data(tmp_path, ef_shift=0.0)
+    # Lindhard intraband with one band: no interband chi0 at all, eps is diagonal, nothing changes
+    ref = evaluate(data)
+    data['local_fields'] = True
+    lfe = evaluate(data)
+    assert lfe['F0_screened']['X-1s'] == pytest.approx(ref['F0_screened']['X-1s'], rel=1e-10)
+    # band intraband: chi0_GG' != 0, a different (still physical) screening, real and finite
+    data['intraband'] = 'rpa'
+    data['local_fields'] = False
+    ref = evaluate(data)
+    data['local_fields'] = True
+    lfe = evaluate(data)
+    F0 = lfe['F0_exact']['X-1s']
+    assert 0.0 < lfe['delta_F0']['X-1s'] < F0
+    assert abs(lfe['F0_screened']['X-1s'] / ref['F0_screened']['X-1s'] - 1.0) > 1e-4
+    eps00, eps_mac = lfe['eps_q_min']
+    assert eps00 > 1.0 and eps_mac > 1.0
+
+
+def test_local_fields_keep_the_constraint(tmp_path):
+    data, _ = _one_band_data(tmp_path, ef_shift=0.0)
+    data['hub_idx'] = np.array([0])
+    data['intraband'] = 'rpa'
+    data['local_fields'] = True
+    out = evaluate(data)
+    assert abs(out['delta_F0']['X-1s']) < 1e-10
+
+
+def test_local_fields_phase_of_the_shell_site(tmp_path):
+    """Moving the whole crystal (site and shell) by a vector leaves the screened monopole unchanged."""
+    data, _ = _one_band_data(tmp_path, ef_shift=0.0)
+    data['intraband'] = 'rpa'
+    data['local_fields'] = True
+    ref = evaluate(data)
+    data['positions'] = np.array([[0.7, -0.3, 1.1]])
+    moved = evaluate(data)
+    assert moved['F0_screened']['X-1s'] == pytest.approx(ref['F0_screened']['X-1s'], rel=1e-10)
+
+
+def test_shell_site_is_the_first_atom_of_the_species():
+    from PAOFLOW.acbn0_rpa import shell_site
+
+    orbitals = [(0, 1, 'O', 0, 1, '2S'), (1, 2, 'Ni1', 2, 1, '3D'), (2, 3, 'Ni1', 2, 1, '3D')]
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert np.allclose(shell_site('Ni1-3d', orbitals, pos), [1.0, 2.0, 3.0])
+    assert np.allclose(shell_site('O-2p', orbitals, pos), [0.0, 0.0, 0.0])
+    with pytest.raises(KeyError):
+        shell_site('Mn-3d', orbitals, pos)
+
+
 def test_module_is_importable_without_mpi_run():
     assert os.path.basename(evaluate.__code__.co_filename) == 'acbn0_rpa.py'
 
@@ -401,6 +463,7 @@ def test_driver_builds_the_worker_input(tmp_path, monkeypatch):
     driver.screening_smearing = data['sigma_eV']
     driver.screening_info = {'lambda': 0.5, 'dos_total': 1.0}
     driver.rpa_qstep, driver.rpa_qmax, driver.rpa_intraband = 1, 6.0, 'lindhard'
+    driver.rpa_local_fields = False
     driver.mpi_hartree, driver.ppath, driver._pao_meta = '', '', None
     s = 1.7  # a non-orthogonal one-orbital basis: c = 1/sqrt(s), Löwdin coefficient 1
     eig_sets = [[(np.array([x * 27.211396132]), np.array([[1.0 / np.sqrt(s)]])) for x in e]]
@@ -414,6 +477,7 @@ def test_driver_builds_the_worker_input(tmp_path, monkeypatch):
         inp = pickle.load(f)
     assert np.allclose(inp['ct'][0], 1.0) and np.allclose(inp['kcrys'], data['kcrys'])
     assert inp['orbitals'] == [(0, 1, 'X', 0, 1, '1S')] and inp['g_s'] == 2.0
+    assert inp['local_fields'] is False and info['local_fields'] is False
     ref = evaluate(inp)
     assert driver._rpa_delta['X-1s'] == pytest.approx(ref['delta_F0']['X-1s'])
     assert info['lambda'] == pytest.approx(ref['lambda_c']) and info['lambda_tf'] == 0.5

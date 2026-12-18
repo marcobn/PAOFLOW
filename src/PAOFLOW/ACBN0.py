@@ -1001,6 +1001,7 @@ class ACBN0:
         rpa_qstep=2,
         rpa_qmax=6.0,
         rpa_intraband='lindhard',
+        rpa_local_fields=False,
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
@@ -1041,8 +1042,8 @@ class ACBN0:
             manifolds, so the Hubbard shells do not screen themselves.
             ``lambda = 0`` in a gapped system. F2, F4, ... are not screened.
             ``'rpa'``: the static constrained RPA dielectric function of the
-            PAO bands, interband transitions included, without local fields
-            (:mod:`PAOFLOW.acbn0_rpa`); needs ``use_local_basis`` with the
+            PAO bands, interband transitions included, diagonal in G unless
+            ``rpa_local_fields`` (:mod:`PAOFLOW.acbn0_rpa`); needs ``use_local_basis`` with the
             radial tables of ``basispath`` and the full, unshifted nscf grid,
             and also reports U, J with the bare density matrix
             (``U_bare_P``, ``J_bare_P``, ``U_eff_bare_P``).
@@ -1058,6 +1059,10 @@ class ACBN0:
             states, the interband one comes from the PAO bands. ``'rpa'``: both
             from the PAO bands (their one-centre densities underestimate the
             intraband response of itinerant electrons).
+        rpa_local_fields : bool, optional
+            ``True``: ``'rpa'`` inverts the full matrix eps_GG'(q) (local fields,
+            README section 6 "v2"; :mod:`PAOFLOW.acbn0_rpa`). Default ``False``:
+            diagonal in G.
         screening_smearing : float, optional
             Width (eV) of the Gaussian that samples the density of states at
             E_F for ``screening``. Default: ``degauss`` of the template, else
@@ -1205,6 +1210,9 @@ class ACBN0:
         self.rpa_qstep = int(rpa_qstep)
         self.rpa_qmax = float(rpa_qmax)
         self.rpa_intraband = rpa_intraband
+        if rpa_local_fields not in (False, True):
+            raise ValueError(f'rpa_local_fields must be True or False, got {rpa_local_fields!r}')
+        self.rpa_local_fields = bool(rpa_local_fields)
         if screening == 'rpa':
             if not self.use_local_basis or not self.basispath:
                 raise ValueError(
@@ -2159,6 +2167,7 @@ class ACBN0:
             'qstep': self.rpa_qstep,
             'qmax': self.rpa_qmax,
             'intraband': self.rpa_intraband,
+            'local_fields': self.rpa_local_fields,
         }
         with open(join(self.outputdir, 'rpa_in.pkl'), 'wb') as f:
             pickle.dump(data, f)
@@ -2181,6 +2190,8 @@ class ACBN0:
                 'n_G': result['n_G'],
                 'singular_weight': result['singular_weight'],
                 'intraband': result['intraband'],
+                'local_fields': result.get('local_fields', False),
+                'eps_q_min': result.get('eps_q_min'),
                 'eps_inf_fd': result['eps_inf_fd'],
                 'head': result['head'],
                 'shift_eV': result['shift_eV'],
@@ -2189,7 +2200,8 @@ class ACBN0:
         )
         self.screening_info = info
         print(
-            f'ACBN0 screening (rpa, intraband {result["intraband"]}): lambda_c '
+            f'ACBN0 screening (rpa, intraband {result["intraband"]}, local fields '
+            f'{result.get("local_fields", False)}): lambda_c '
             f'{result["lambda_c"]:.4f} bohr^-1, eps_inf {result["eps_inf"]:.3f}, '
             + ', '.join(f'dF0 {o} {HARTREE_TO_EV * d:.3f} eV' for o, d in self._rpa_delta.items()),
             flush=True,
