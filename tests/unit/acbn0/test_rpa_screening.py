@@ -617,6 +617,70 @@ def test_exact_velocity_head_is_the_small_q_limit_of_the_exact_matrix_elements(t
     assert eps_fd == pytest.approx(eps[2, 2], rel=0.02)
 
 
+def test_pruned_transform_and_hermitian_update_equal_the_direct_route(tmp_path):
+    """matrix_elements (pruned DFT, blocks over threads) equals the FFT of the products; chi0 (zherk where
+    K <= 0, a plain product otherwise) equals the direct sum over k and pairs."""
+    from scipy import fft as sfft
+
+    from PAOFLOW.acbn0_rpa import PlaneWaveStates
+
+    data, dims, idx, e, c = _sp_crystal(
+        tmp_path, a=4.5, alpha_s=0.4, alpha_p=0.3, dims=(2, 2, 3), ecut=25.0
+    )
+    states = PlaneWaveStates(data, [c], dims, idx, 4, q_max=1.0)
+    rng = np.random.default_rng(3)
+    shape = (4,) + states.grid
+    u, v = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape) for _ in range(2))
+    nsel, msel = rng.integers(0, 4, 11), rng.integers(0, 4, 11)
+    gsel = rng.integers(-3, 4, (17, 3))
+    g0 = np.array([1, -1, 0])
+    f = sfft.fftn(np.conj(u[nsel]) * v[msel], axes=(1, 2, 3)) / states.n_r
+    g = np.mod(gsel + g0, states.grid)
+    ref = f[:, g[:, 0], g[:, 1], g[:, 2]]
+    for workers in (1, 3):
+        states.workers = workers
+        M = states.matrix_elements(u, v, nsel, msel, gsel, g0, chunk=3)
+        assert np.abs(M - ref).max() < 1e-12 * np.abs(ref).max()
+    # chi0 against the direct sum, both signs of K
+    nk = idx.shape[0]
+    shift = np.array([0, 1, 1])
+    ikq = np.array([np.flatnonzero((idx == (i + shift) % dims).all(axis=1))[0] for i in idx])
+    g0_shift = np.rint(idx / dims + shift / dims - idx[ikq] / dims).astype(int)
+    p = np.zeros((nk, 4))
+    K = response_kernel(e, e[ikq], p, p[ikq], 0.01, 1.0) * (1.0 - np.eye(4)[None])
+    gsel = np.array([[0, 0, 0], [1, 0, 0], [0, -1, 0], [1, 1, -1]])
+    direct = np.zeros((4, 4), dtype=complex)
+    for ik in range(nk):
+        n, m = np.nonzero(np.abs(K[ik]) > 0.0)
+        M = states.matrix_elements(
+            states.periodic(0, ik), states.periodic(0, ikq[ik]), n, m, gsel, g0_shift[ik]
+        )
+        direct += (M.T * K[ik, n, m]) @ np.conj(M)
+    assert np.abs(direct).max() > 1e-3
+    for sign in (1.0, -1.0):
+        chi, _ = states.chi0(0, ikq, g0_shift, gsel, sign * K, True, batch=5)
+        assert np.abs(chi - sign * direct).max() < 1e-12 * np.abs(direct).max()
+        diag, _ = states.chi0(0, ikq, g0_shift, gsel, sign * K, False)
+        assert np.allclose(diag, sign * np.real(np.diag(direct)), rtol=1e-12, atol=0.0)
+
+
+def test_time_reversal_computes_half_the_q_and_keeps_the_sums(tmp_path):
+    data, *_ = _sp_crystal(tmp_path, a=6.0, alpha_s=0.5, alpha_p=0.4, dims=(2, 2, 6), ecut=25.0)
+    data.update(local_fields=True, matrix_elements='exact')
+    out = {tr: evaluate(dict(data, time_reversal=tr)) for tr in (False, True)}
+    full, half = out[False], out[True]
+    assert full['n_q_computed'] == full['n_q'] == 24 and half['n_q_computed'] == 16
+    assert half['time_reversal'] and not full['time_reversal']
+    assert half['n_G'] == full['n_G']
+    for key in ('F0_screened', 'F0_discrete'):
+        assert half[key]['X-1s'] == pytest.approx(full[key]['X-1s'], rel=1e-10)
+    for key in ('eps_inf', 'eps_inf_fd'):
+        assert half[key] == pytest.approx(full[key], rel=1e-10)
+    assert half['eps_q_min'] == pytest.approx(full['eps_q_min'], rel=1e-10)
+    assert np.allclose(half['eps_bins'][1], full['eps_bins'][1], rtol=1e-10, equal_nan=True)
+    assert full['eps_inf_fd'] > 1.01
+
+
 def test_exact_route_rejects_a_basis_that_is_not_paoflow_s(tmp_path):
     from PAOFLOW.acbn0_rpa import PlaneWaveStates
 

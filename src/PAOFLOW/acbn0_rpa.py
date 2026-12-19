@@ -515,7 +515,9 @@ class PlaneWaveStates:
             for c, ct in zip(self.coef, cts):
                 c.append(np.ascontiguousarray((x @ ct[ik][:, : self.nstore]).T @ phi))
         self.overlap_deviation = dev if overlap is not None else None
-        if overlap is not None and dev > 1.0e-6:
+        # a wrong basis or a site moved by a lattice vector gives 1e-2 or more; positions rounded to 1e-7 bohr
+        # (the input file against PAOFLOW's XML, wurtzite ZnO) give 6e-6
+        if overlap is not None and dev > 1.0e-4:
             raise ValueError(
                 f'the plane-wave overlap of the rebuilt orbitals differs from PAOFLOW S(k) by {dev:.2e}: '
                 "exact matrix elements need the basis of basispath (configuration 'standard' or "
@@ -566,14 +568,46 @@ class PlaneWaveStates:
             return self.cache[spin][ik]
         return self._to_grid(self.coef[spin][ik], self.mill[ik])
 
-    def matrix_elements(self, u_k, u_kq, nsel, msel, gsel, g0_shift) -> np.ndarray:
-        """``M[pair, G]`` for the band pairs ``(nsel, msel)`` and the G vectors ``gsel`` (integer)."""
-        from scipy import fft as sfft
+    def matrix_elements(
+        self, u_k, u_kq, nsel, msel, gsel, g0_shift, chunk: int = 16, pool=None
+    ) -> np.ndarray:
+        """``M[pair, G]`` for the band pairs ``(nsel, msel)`` and the G vectors ``gsel`` (integer).
 
-        prod = np.conj(u_k[nsel]) * u_kq[msel]
-        f = sfft.fftn(prod, axes=(1, 2, 3), workers=self.workers)
-        g = np.mod(gsel + g0_shift, self.grid)
-        return f[:, g[:, 0], g[:, 1], g[:, 2]] / self.n_r
+        A pruned discrete Fourier transform of the products: along each axis only onto the
+        components that ``gsel + g0_shift`` takes there (matrix products on blocks of ``chunk``
+        pairs, the blocks spread over the threads of ``pool``, or of a pool of ``workers``).
+        Equal to the full FFT of the products; on the grids of the insulators it is 4-6 times
+        faster, because the wanted components are few.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        n0, n1, n2 = self.grid
+        g = np.mod(np.asarray(gsel) + np.asarray(g0_shift), self.grid)
+        sets, pos = zip(*(np.unique(g[:, i], return_inverse=True) for i in range(3)))
+        dft = [np.exp(-2j * np.pi * np.outer(s, np.arange(n)) / n) for s, n in zip(sets, self.grid)]
+        dzt = np.ascontiguousarray(dft[2].T)
+        shape = tuple(len(s) for s in sets)
+        out = np.empty((len(nsel), g.shape[0]), dtype=complex)
+
+        def block(a):
+            b = min(a + chunk, len(nsel))
+            t = np.conj(u_k[nsel[a:b]]) * u_kq[msel[a:b]]
+            t = (t.reshape(-1, n2) @ dzt).reshape((b - a) * n0, n1, shape[2])
+            t = np.matmul(dft[1], t).reshape(b - a, n0, shape[1] * shape[2])
+            t = np.matmul(dft[0], t).reshape((b - a,) + shape)
+            out[a:b] = t[:, pos[0], pos[1], pos[2]]
+
+        starts = range(0, len(nsel), chunk)
+        if len(starts) > 1 and (pool is not None or self.workers > 1):
+            if pool is None:
+                with ThreadPoolExecutor(self.workers) as own:
+                    list(own.map(block, starts))
+            else:
+                list(pool.map(block, starts))
+        else:
+            for a in starts:
+                block(a)
+        return out / self.n_r
 
     def chi0(
         self,
@@ -600,7 +634,8 @@ class PlaneWaveStates:
             Integer :math:`\mathbf G` of the sum.
         K : ndarray, shape (nk, nb, nb)
             Kernel (:func:`response_kernel`, as used); pairs below ``threshold`` times its largest
-            element are skipped.
+            element are skipped. Where it is <= 0 (always, unless ``interband_scale`` < 0) the full
+            matrix is accumulated as a Hermitian rank-k update (``zherk``, half the work).
         full : bool
             The whole matrix, else its diagonal.
         head_index : int, optional
@@ -612,6 +647,10 @@ class PlaneWaveStates:
             :math:`\chi^0` (``(nG, nG)`` or ``(nG,)``) and the interband head (0 without
             ``head_index``).
         """
+        from concurrent.futures import ThreadPoolExecutor
+
+        from scipy.linalg import blas
+
         nG = gsel.shape[0]
         chi = np.zeros((nG, nG), dtype=complex) if full else np.zeros(nG)
         head = 0.0
@@ -619,37 +658,52 @@ class PlaneWaveStates:
         if kmax == 0.0:
             return chi, head
         cut = threshold * kmax
+        # sum over K <= 0 as -A A^H (upper triangle, zherk); a K > 0 batch goes to chi directly
+        upper = np.zeros((nG, nG), dtype=complex, order='F') if full else None
+
+        def flush(rows, weights):
+            Mb, w = np.concatenate(rows), np.concatenate(weights)
+            if np.all(w <= 0.0):
+                a = np.sqrt(-w)[:, None] * Mb  # (pairs, nG): A = a^T, Fortran order
+                upper[...] = blas.zherk(1.0, a.T, beta=1.0, c=upper, overwrite_c=1)
+            else:
+                chi[...] += (Mb.T * w) @ np.conj(Mb)
+
         rows, weights = [], []
         count = 0
-        for ik in range(self.nk):
-            nsel, msel = np.nonzero(np.abs(K[ik, : self.nstore, : self.nstore]) > cut)
-            if nsel.size == 0:
-                continue
-            kv = K[ik, nsel, msel]
-            M = self.matrix_elements(
-                self.periodic(spin, ik),
-                self.periodic(spin, ikq[ik]),
-                nsel,
-                msel,
-                gsel,
-                g0_shift[ik],
-            )
-            if head_index is not None:
-                inter = nsel != msel
-                head += float(np.sum(kv[inter] * np.abs(M[inter, head_index]) ** 2))
-            if full:
-                rows.append(M)
-                weights.append(kv)
-                count += kv.size
-                if count >= batch:
-                    Mb = np.concatenate(rows)
-                    chi += (Mb.T * np.concatenate(weights)) @ np.conj(Mb)
-                    rows, weights, count = [], [], 0
-            else:
-                chi += kv @ (np.abs(M) ** 2)
-        if full and rows:
-            Mb = np.concatenate(rows)
-            chi += (Mb.T * np.concatenate(weights)) @ np.conj(Mb)
+        with ThreadPoolExecutor(max(self.workers, 1)) as pool:
+            for ik in range(self.nk):
+                nsel, msel = np.nonzero(np.abs(K[ik, : self.nstore, : self.nstore]) > cut)
+                if nsel.size == 0:
+                    continue
+                kv = K[ik, nsel, msel]
+                M = self.matrix_elements(
+                    self.periodic(spin, ik),
+                    self.periodic(spin, ikq[ik]),
+                    nsel,
+                    msel,
+                    gsel,
+                    g0_shift[ik],
+                    pool=pool,
+                )
+                if head_index is not None:
+                    inter = nsel != msel
+                    head += float(np.sum(kv[inter] * np.abs(M[inter, head_index]) ** 2))
+                if full:
+                    rows.append(M)
+                    weights.append(kv)
+                    count += kv.size
+                    if count >= batch:
+                        flush(rows, weights)
+                        rows, weights, count = [], [], 0
+                else:
+                    chi += kv @ (np.abs(M) ** 2)
+        if full:
+            if rows:
+                flush(rows, weights)
+            diag = np.real(np.diag(upper)).copy()
+            upper = np.triu(upper, 1)
+            chi -= upper + np.conj(upper).T + np.diag(diag)
         return chi, head
 
     def position_matrix(self, comm=None, h: float = 1.0e-4) -> np.ndarray:
@@ -1011,6 +1065,9 @@ def evaluate(data: dict, comm=None) -> dict:
         - ``'pao_phase'`` (optional, default True): the :math:`(-1)^l` of PAOFLOW's orbitals in the
           one-centre form factors (:class:`SiteFormFactors`); False reproduces the runs before
           18 December 2026.
+        - ``'time_reversal'`` (optional, default True with ``'exact'``, else False): compute one
+          q of each pair (q, -q) and count it twice. Exact for collinear spin channels (real
+          :math:`H(\mathbf R)`), the only ones this module receives; changes the sums by rounding.
     comm : mpi4py communicator, optional
         The q-points are distributed over its ranks; every rank returns the result.
 
@@ -1029,6 +1086,7 @@ def evaluate(data: dict, comm=None) -> dict:
         (the velocity head with the one-centre position matrix; equal to ``'eps_inf_velocity'``
         unless ``'exact'``), and with ``'exact'`` ``'overlap_deviation'`` (largest
         :math:`|S - S_{\rm PAOFLOW}|`, None without ``'overlap'``) and ``'fft_grid'``.
+        ``'time_reversal'`` and ``'n_q_computed'`` (the q actually computed, of ``'n_q'``).
     """
     from .ACBN0 import lindhard_static
 
@@ -1081,6 +1139,15 @@ def evaluate(data: dict, comm=None) -> dict:
         )
     exact = matrix_elements == 'exact'
     pao_phase = bool(data.get('pao_phase', True))
+    # q and -q: chi0(-q)_{-G,-G'} = chi0(q)*_{GG'} in each collinear spin channel (H(R) real), and
+    # Q -> -Q leaves every term of the sums; one of each pair is computed and counted twice
+    time_reversal = bool(data.get('time_reversal', exact))
+    partner = np.ravel_multi_index(((-qlist) % qdims).T, tuple(qdims))
+    if time_reversal:
+        q_run = np.flatnonzero(np.arange(n_q) <= partner)
+        q_weight = np.where(np.arange(n_q) == partner, 1, 2)
+    else:
+        q_run, q_weight = np.arange(n_q), np.ones(n_q, dtype=int)
 
     # form factors of the cell
     orbitals = data['orbitals']
@@ -1172,8 +1239,10 @@ def evaluate(data: dict, comm=None) -> dict:
     qnorms = np.linalg.norm(((qlist * qstep / dims[None, :] + 0.5) % 1.0 - 0.5) @ recip, axis=1)
     q_min = np.min(qnorms[qnorms > 1e-12])
 
-    for iq in range(rank, n_q, size):
+    for iq in q_run[rank::size]:
         jq = qlist[iq]
+        wq = int(q_weight[iq])
+        head_q = []
         qfrac = (jq * qstep / dims + 0.5) % 1.0 - 0.5
         qvec = qfrac @ recip
         shift = jq * qstep
@@ -1206,7 +1275,7 @@ def evaluate(data: dict, comm=None) -> dict:
                 chi_s, h = states.chi0(spin, ikq, g0_shift, gsel, K_used, full, head_index)
                 chi += chi_s
                 if at_head:
-                    head.append((np.linalg.norm(qvec), h))
+                    head_q.append((np.linalg.norm(qvec), h))
                 continue
             gamma = gamma_tensor_sites(ct, ct[ikq], K_used, blocks)
             if full:
@@ -1216,7 +1285,8 @@ def evaluate(data: dict, comm=None) -> dict:
             if at_head:
                 mask = 1.0 - np.eye(nb)[None]
                 Fq = cell_ff(qvec[None])[0]
-                head.append((np.linalg.norm(qvec), scale * chi0_direct(ct, ct[ikq], K, Fq, mask)))
+                head_q.append((np.linalg.norm(qvec), scale * chi0_direct(ct, ct[ikq], K, Fq, mask)))
+        head.extend(head_q * wq)
         intra = np.zeros(qn.size)
         if intraband == 'lindhard' and k_f > 0.0:
             with np.errstate(over='ignore'):  # k_f -> 0 in an insulator: x -> inf, F -> 0
@@ -1232,19 +1302,19 @@ def evaluate(data: dict, comm=None) -> dict:
             if abs(np.linalg.norm(qvec) - q_min) < 1e-8:
                 g0 = int(np.argmin(qn))
                 inv00 = np.real(np.linalg.inv(eps_t)[g0, g0])
-                lfe_head.append((float(eps[g0]), float(1.0 / inv00)))
-        n_G += qn.size
+                lfe_head.extend([(float(eps[g0]), float(1.0 / inv00))] * wq)
+        n_G += wq * qn.size
         for name in names:
             rt = np.interp(qn, q_fine, rho_tab[name])
             if full:
                 xg = vh * np.exp(-1j * (Qs @ taus[name])) * rt
-                scr[name] += float(np.real(np.vdot(xg, np.linalg.solve(eps_t, xg))))
+                scr[name] += wq * float(np.real(np.vdot(xg, np.linalg.solve(eps_t, xg))))
             else:
-                scr[name] += float(np.sum(4.0 * np.pi * rt**2 / (qn**2 * eps)))
-            bare[name] += float(np.sum(4.0 * np.pi * rt**2 / qn**2))
+                scr[name] += wq * float(np.sum(4.0 * np.pi * rt**2 / (qn**2 * eps)))
+            bare[name] += wq * float(np.sum(4.0 * np.pi * rt**2 / qn**2))
         which = np.clip(np.digitize(qn, bins) - 1, 0, bins.size - 2)
-        np.add.at(bin_sum, which, eps)
-        np.add.at(bin_cnt, which, 1.0)
+        np.add.at(bin_sum, which, wq * eps)
+        np.add.at(bin_cnt, which, float(wq))
 
     if comm is not None:
         from mpi4py import MPI
@@ -1307,6 +1377,8 @@ def evaluate(data: dict, comm=None) -> dict:
         'eps_inf_velocity_one_centre': eps_vel_oc,
         'overlap_deviation': None if states is None else states.overlap_deviation,
         'fft_grid': None if states is None else states.grid,
+        'time_reversal': time_reversal,
+        'n_q_computed': int(q_run.size),
     }
 
 
