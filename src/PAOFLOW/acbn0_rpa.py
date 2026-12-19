@@ -486,6 +486,7 @@ class PlaneWaveStates:
         nstore: int,
         q_max: float,
         cache_gb: float = 4.0,
+        chunk: int = 16,
     ):
         from .projection.do_atwfc_proj import calc_atwfc_k
         from .response.coupled_crystal import miller_sphere, smooth_size
@@ -500,6 +501,7 @@ class PlaneWaveStates:
         self.nk = idx.shape[0]
         self.nstore = int(nstore)
         self.workers = core_budget()
+        self.chunk = int(chunk)  # pairs per block of the pruned transform
         overlap = data.get('overlap')
         self.mill = []
         self.coef = [[] for _ in cts]
@@ -684,6 +686,7 @@ class PlaneWaveStates:
                     msel,
                     gsel,
                     g0_shift[ik],
+                    chunk=self.chunk,
                     pool=pool,
                 )
                 if head_index is not None:
@@ -1062,6 +1065,9 @@ def evaluate(data: dict, comm=None) -> dict:
           velocity head takes the full position matrix of the Löwdin orbitals
           (:meth:`PlaneWaveStates.position_matrix`) and the finite-difference head the exact
           elements. ``'exact_cache_gb'`` (default 4): memory per process for the periodic parts.
+          ``'exact_chunk'`` (default ``$PAOFLOW_RPA_CHUNK``, else 16): band pairs per block of the
+          pruned transform; 4 where many processes share little memory bandwidth (16 ranks on a
+          Threadripper: 1.5 times the throughput of 16).
         - ``'pao_phase'`` (optional, default True): the :math:`(-1)^l` of PAOFLOW's orbitals in the
           one-centre form factors (:class:`SiteFormFactors`); False reproduces the runs before
           18 December 2026.
@@ -1194,7 +1200,14 @@ def evaluate(data: dict, comm=None) -> dict:
     if exact:
         nstore = max(int(np.max(np.where(ok.any(axis=0))[0])) + 1 for ok in valid)
         states = PlaneWaveStates(
-            data, cts, dims, idx, nstore, q_max, float(data.get('exact_cache_gb', 4.0))
+            data,
+            cts,
+            dims,
+            idx,
+            nstore,
+            q_max,
+            float(data.get('exact_cache_gb', 4.0)),
+            int(data.get('exact_chunk', os.environ.get('PAOFLOW_RPA_CHUNK', '16'))),
         )
         positions_x = states.position_matrix(comm)  # exact X(k), every rank
     if rank == 0:
