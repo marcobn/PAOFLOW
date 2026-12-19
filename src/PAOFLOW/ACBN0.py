@@ -167,6 +167,7 @@ import itertools
 import pickle
 import re
 import subprocess
+import warnings
 from os.path import expanduser, isfile, join
 
 import numpy as np
@@ -1363,6 +1364,14 @@ class ACBN0:
                 elif kind == 'V':
                     # V <label1> <label2> <atom_idx1> <atom_idx2> <value>
                     _, sym1, sym2, idx1, idx2, vval = tokens
+                    if int(idx1) == int(idx2) and sym1 == sym2:
+                        # On-site U in the V syntax (QE's form for a second manifold in
+                        # DFT+U+V): a U of the manifold, written back by hubbard_card.
+                        if sym1 not in self.uVals:
+                            self.uVals[sym1] = float(vval)
+                            ele, occ = sym1.split('-')
+                            self.occ_states.setdefault(ele, []).append(occ)
+                        continue
                     self.vVals[(sym1, sym2, int(idx1), int(idx2))] = float(vval)
 
                 elif kind == 'J' and self.hubbard_J:
@@ -1569,7 +1578,52 @@ class ACBN0:
             value = -cls.MIN_HUBBARD_VALUE if value < 0 else cls.MIN_HUBBARD_VALUE
         return f'{value:.6f}'
 
+    def _manifolds_by_species(self):
+        """Hubbard manifolds of each species, in the order of :attr:`uVals`.
+
+        The first manifold of a species is QE's *standard* one, the second its *background*
+        one (``Hubbard_n/l`` and ``Hubbard_n2/l2`` of ``card_hubbard``); then come the species
+        that carry only V entries, in the order of :attr:`vVals`.
+        """
+        manifolds = {}
+        for k in self.uVals:
+            manifolds.setdefault(k.split('-', 1)[0], []).append(k)
+        for sym1, sym2, _, _ in self.vVals:
+            for sym in (sym1, sym2):
+                ele = sym.split('-', 1)[0]
+                if sym not in manifolds.setdefault(ele, []):
+                    manifolds[ele].append(sym)
+        return manifolds
+
+    def _atom_species(self):
+        """Species of each atom (1-based order of ``ATOMIC_POSITIONS``), or ``None``."""
+        cards = getattr(self, 'cards', None) or {}
+        lines = cards.get('ATOMIC_POSITIONS')
+        if not lines:
+            return None
+        return [ln.split()[0] for ln in lines[1:] if len(ln.split()) >= 4]
+
     def hubbard_card(self):
+        """The QE ``HUBBARD`` card of the current U (and V) values.
+
+        In DFT+U+V (any V entry) QE reads the V lines of one ordered atom pair ``(i, j)`` by
+        their order of appearance, not by their labels (``card_hubbard`` in
+        ``Modules/read_cards.f90``, QE 7.4-7.5): the 1st is standard-standard, the 2nd
+        standard-background, the 3rd background-background, the 4th background-standard. A
+        ``U`` line becomes the on-site term only for a species with a single ``U`` line: with
+        two, the first manifold's U is never applied and the second only when the first is
+        nonzero (the test reads ``Hubbard_U`` for ``Hubbard_U2``). So, with V entries:
+
+        - the on-site U of a species with two manifolds is written, for every atom of the
+          species, as the three on-site lines ``V a a i i U_a``, ``V a b i i``,
+          ``V b b i i U_b``;
+        - the intersite lines of each atom pair are written with ``i <= j`` and in the order
+          above, a missing lower channel being written with :attr:`MIN_HUBBARD_VALUE` so that
+          the count stays aligned.
+
+        Without V entries (DFT+U) the card is unchanged: one ``U`` (and ``J``) line per
+        manifold, the second being QE's ``Hubbard_U_back``.
+        """
         if len(self.uVals) == 0 and len(self.vVals) == 0:
             msg = (
                 'No U or V found. Add them to the template inputfiles or '
@@ -1577,11 +1631,44 @@ class ACBN0:
             )
             raise ValueError(msg)
 
+        manifolds = self._manifolds_by_species()
+        uv = len(self.vVals) > 0
+        multi = {e for e, m in manifolds.items() if uv and len(m) == 2 and all(s in self.uVals for s in m)}
+        for e, m in manifolds.items():
+            if uv and len(m) > 2:
+                warnings.warn(
+                    f'{e} has {len(m)} Hubbard manifolds: in DFT+U+V the HUBBARD card is written '
+                    'as before, and QE may not apply the on-site U of every manifold.',
+                    stacklevel=2,
+                )
+        atoms = self._atom_species() if uv and multi else None
+        if uv and multi and atoms is None:
+            warnings.warn(
+                'No ATOMIC_POSITIONS card: the on-site U of the two-manifold species '
+                f'{sorted(multi)} is written as U lines, which QE does not apply in DFT+U+V.',
+                stacklevel=2,
+            )
+            multi = set()
+
         card = [self.hubbard_tag]
         for k, v in self.uVals.items():
+            if k.split('-', 1)[0] in multi:
+                if self.hubbard_J and k in self.jVals:
+                    warnings.warn(f'J of {k} is not written in DFT+U+V.', stacklevel=2)
+                continue
             card.append(f' U {k} {self._qe_value(v)}')
             if self.hubbard_J and k in self.jVals:
                 card.append(f' J {k} {self._qe_value(self.jVals[k])}')
+
+        # On-site terms of the two-manifold species, as the first three V lines of (i, i).
+        for i, ele in enumerate(atoms or [], start=1):
+            if ele not in multi:
+                continue
+            a, b = manifolds[ele]
+            cross = self.vVals.get((a, b, i, i), self.vVals.get((b, a, i, i), 0.0))
+            card.append(f' V {a} {a} {i} {i} {self._qe_value(self.uVals[a])}')
+            card.append(f' V {a} {b} {i} {i} {self._qe_value(cross)}')
+            card.append(f' V {b} {b} {i} {i} {self._qe_value(self.uVals[b])}')
 
         # Emit each undirected V channel only once.  QE's HUBBARD card
         # check (PW/src/read_cards.f90, card_hubbard) considers two V
@@ -1611,9 +1698,46 @@ class ACBN0:
                 grouped[canonical][1].append(v)
             else:
                 grouped[canonical] = ((sym1, sym2, idx1, idx2), [v])
+
+        # QE's channel of a line: 1 standard-standard, 2 standard-background,
+        # 3 background-background, 4 background-standard (first manifold of a
+        # species = standard).
+        def _ele(sym):
+            return sym.split('-', 1)[0]
+
+        def _rank(sym1, sym2):
+            std = (sym1 == manifolds[_ele(sym1)][0], sym2 == manifolds[_ele(sym2)][0])
+            return {(True, True): 1, (True, False): 2, (False, False): 3, (False, True): 4}[std]
+
+        pairs = {}  # (i, j) with i <= j -> {rank: [sym1, sym2, [values]]}
         for (sym1, sym2, idx1, idx2), vals in grouped.values():
-            v_emit = sum(vals) / len(vals)
-            card.append(f' V {sym1} {sym2} {idx1} {idx2} {self._qe_value(v_emit)}')
+            if idx1 == idx2 and _ele(sym1) in multi:
+                continue  # on-site: written above
+            if idx1 > idx2:
+                sym1, sym2, idx1, idx2 = sym2, sym1, idx2, idx1
+            lines = pairs.setdefault((idx1, idx2), {})
+            rank = _rank(sym1, sym2)
+            if rank == 4 and 2 not in lines and _ele(sym1) == _ele(sym2):
+                # Homonuclear pair: the merged s-p / p-s channel is standard-background.
+                sym1, sym2, rank = sym2, sym1, 2
+            if rank in lines:
+                lines[rank][2].extend(vals)
+            else:
+                lines[rank] = [sym1, sym2, list(vals)]
+        for (idx1, idx2), lines in pairs.items():
+            ele1, ele2 = _ele(next(iter(lines.values()))[0]), _ele(next(iter(lines.values()))[1])
+            m1, m2 = manifolds[ele1], manifolds[ele2]
+            filler = {1: (m1[0], m2[0]), 2: (m1[0], m2[1] if len(m2) > 1 else None),
+                      3: (m1[1] if len(m1) > 1 else None, m2[1] if len(m2) > 1 else None)}  # fmt: skip
+            for rank in range(1, max(lines) + 1):
+                if rank in lines:
+                    sym1, sym2, vals = lines[rank]
+                    v_emit = sum(vals) / len(vals)
+                elif None not in filler.get(rank, (None,)):
+                    (sym1, sym2), v_emit = filler[rank], 0.0
+                else:
+                    continue  # no such channel: QE stops on the misaligned line
+                card.append(f' V {sym1} {sym2} {idx1} {idx2} {self._qe_value(v_emit)}')
 
         return card
 
