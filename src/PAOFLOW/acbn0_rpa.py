@@ -31,9 +31,11 @@ Hartree atomic units, :math:`E_F = 0`.
   PRB 83, 121101 (2011): transitions inside the Hubbard manifolds, which DFT+U treats
   explicitly, are removed.
 - :math:`F_{\mu\nu}(\mathbf Q) = \int\phi_\mu e^{-i\mathbf Q\cdot\mathbf r}\phi_\nu\,d^3r` are the
-  one-centre form factors of the PAO orbitals, from the radial tables orthonormalised on each
-  site. Products of orbitals on different sites are dropped. :math:`F(0) = 1`, so
-  :math:`M_{nn}(\mathbf k, 0, 0) = 1`.
+  one-centre form factors of the PAO orbitals (:math:`(-1)^l R\,Y`, PAOFLOW's convention:
+  :class:`SiteFormFactors`), from the radial tables orthonormalised on each site. Products of
+  orbitals on different sites are dropped. :math:`F(0) = 1`, so :math:`M_{nn}(\mathbf k, 0, 0) = 1`.
+  With ``matrix_elements='exact'`` :math:`M` is instead the matrix element of the PAO Bloch
+  functions themselves, rebuilt on plane waves (:class:`PlaneWaveStates`): nothing is dropped.
 - Occupations are Gaussian, :math:`f = \tfrac12\operatorname{erfc}(\varepsilon/\sigma)`; the
   quotient becomes :math:`\partial f/\partial\varepsilon` for degenerate energies. In an
   insulator the energies are measured from the middle of the gap (:func:`gap_reference`): with
@@ -141,11 +143,19 @@ class SiteFormFactors:
 
     .. math::
 
-        F_{\mu\nu}(\mathbf Q) = 4\pi\sum_{LM}(-i)^L\,Y_{LM}(\hat{\mathbf Q})\,
+        F_{\mu\nu}(\mathbf Q) = 4\pi\,s_\mu s_\nu\sum_{LM}(-i)^L\,Y_{LM}(\hat{\mathbf Q})\,
             \mathcal G^{LM}_{\mu\nu}\int_0^\infty u_\mu u_\nu\, j_L(Qr)\,dr,
 
     with :math:`\mathcal G^{LM}_{\mu\nu} = \int Y_\mu Y_\nu Y_{LM}\,d\Omega` for the QE-ordered
     real harmonics of the PAO basis (:func:`PAOFLOW.arpes.harmonics.qe_harmonic`).
+
+    :math:`s_\mu = (-1)^{l_\mu}` with ``pao_phase`` (default): PAOFLOW's orbitals carry the factor
+    :math:`i^l` in G space (:func:`PAOFLOW.projection.do_atwfc_proj.calc_atwfc_k`), so in real space
+    they are :math:`(-1)^l R\,Y`, and the Löwdin coefficients of the bands refer to those. As
+    :math:`l_\mu + l_\nu + L` is even, the factor is :math:`(-1)^L` and
+    :math:`F(\mathbf Q) \to F(-\mathbf Q) = F(\mathbf Q)^*`: the cross-parity elements (s-p, p-d)
+    and the on-site dipoles change sign. ``pao_phase=False`` gives the form factors of
+    :math:`R\,Y`, the convention of the mACBN0 runs before 18 December 2026.
 
     Parameters
     ----------
@@ -159,9 +169,11 @@ class SiteFormFactors:
         Largest :math:`|\mathbf Q|` (bohr⁻¹) of the radial tables.
     n_tab : int
         Points of the radial tables on ``[0, q_max]`` (linear interpolation in between).
+    pao_phase : bool
+        Orbitals :math:`(-1)^l R\,Y` (PAOFLOW's, default) or :math:`R\,Y`.
     """
 
-    def __init__(self, orbitals, r, u, q_max: float, n_tab: int = 1501):
+    def __init__(self, orbitals, r, u, q_max: float, n_tab: int = 1501, pao_phase: bool = True):
         from .arpes.harmonics import qe_harmonic
         from .hamiltonian._two_center import real_gaunt_coefficient
 
@@ -185,6 +197,8 @@ class SiteFormFactors:
                     if L < abs(la - lb) or L > la + lb or (la + lb + L) % 2:
                         continue
                     sign = std[a][1] * std[b][1]
+                    if pao_phase:
+                        sign *= (-1) ** (la + lb)
                     for iM, M in enumerate(range(-L, L + 1)):
                         key = (la, std[a][0], lb, std[b][0], L, M)
                         if key not in gaunt:
@@ -287,7 +301,11 @@ def velocity_head(
     (:math:`M_{nm} \to q\,\hat{\mathbf q}\cdot\mathbf v_{nm}/(\varepsilon_m - \varepsilon_n)`).
     :math:`\tilde H(\mathbf k) = \tilde c\,\varepsilon\,\tilde c^\dagger` is the Löwdin Hamiltonian;
     its gradient comes from its Fourier transform on the grid (Wigner-Seitz vectors,
-    :func:`wigner_seitz_centres`), and :math:`d` are the on-site dipoles (:func:`site_dipoles`).
+    :func:`wigner_seitz_centres`). :math:`d` is the position matrix of the Löwdin orbitals,
+    :math:`d_{\mu\nu}(\mathbf k) = \sum_{\mathbf R}e^{i\mathbf k\cdot\mathbf R}
+    \langle\tilde\phi_{\mu\mathbf 0}|\mathbf r|\tilde\phi_{\nu\mathbf R}\rangle`: the site positions
+    plus the on-site dipoles (:func:`site_dipoles`) for the one-centre matrix elements, a constant
+    matrix; the full, k-dependent one (:meth:`PlaneWaveStates.position_matrix`) for the exact ones.
 
     Parameters
     ----------
@@ -297,8 +315,9 @@ def velocity_head(
         Grid dimensions and integer coordinates of each k (:func:`grid_indices`).
     lattice : ndarray
         Rows :math:`\mathbf a_i` (bohr).
-    dipoles : ndarray, shape (3, N, N)
-        On-site dipoles of the cell (block diagonal), Cartesian.
+    dipoles : ndarray, shape (3, N, N) or (nk, 3, N, N)
+        Position matrix :math:`d` of the cell, Cartesian: constant (site positions and on-site
+        dipoles, block diagonal) or per k.
     sigma, prefactor : float
         Gaussian width (hartree) and ``g_s / (N_k Omega)``.
     gap_min : float
@@ -335,7 +354,10 @@ def velocity_head(
         for a in range(3):
             dh = np.fft.ifftn(1j * centres[..., a, None, None] * h_r, axes=(0, 1, 2)) * nk
             dh_k = dh[idx[:, 0], idx[:, 1], idx[:, 2]]
-            dt = np.einsum('kan,ab,kbm->knm', np.conj(ct), dipoles[a], ct)
+            if dipoles.ndim == 4:
+                dt = np.einsum('kan,kab,kbm->knm', np.conj(ct), dipoles[:, a], ct)
+            else:
+                dt = np.einsum('kan,ab,kbm->knm', np.conj(ct), dipoles[a], ct)
             vb = np.einsum('kan,kab,kbm->knm', np.conj(ct), dh_k, ct)
             vb = vb + 1j * (e[:, :, None] - e[:, None, :]) * dt
             v.append(vb)
@@ -371,6 +393,299 @@ class CellFormFactors:
             phase = np.exp(-1j * (Q @ tau))
             F[:, idx[:, None], idx[None, :]] = ff(Q) * phase[:, None, None]
         return F
+
+
+# --------------------------------------------------------------------------------------------
+# Exact matrix elements
+# --------------------------------------------------------------------------------------------
+
+
+def pao_plane_wave_basis(data: dict) -> list:
+    """PAOFLOW's atomic orbitals as :func:`PAOFLOW.projection.do_atwfc_proj.build_aewfc_basis` builds them.
+
+    One record per orbital, in PAO order, with the keys :func:`~PAOFLOW.projection.do_atwfc_proj.calc_atwfc_k`
+    reads: ``'tau'`` (bohr), ``'l'``, ``'m'`` (QE order), ``'qmesh'`` and ``'wfc_g'``, the Bessel
+    transform (:func:`~PAOFLOW.projection.do_atwfc_proj.radialfft_simpson`) of the table
+    ``<basispath>/<element>/<label>.dat`` on PAOFLOW's mesh :math:`0, 0.01, \\dots, \\sqrt{E_\\rho} + 4`
+    bohr⁻¹ (``data['ecutrho']`` in Ry).
+    """
+    from .projection.do_atwfc_proj import radialfft_simpson
+
+    volume = float(data['volume'])
+    qmesh = np.arange(0, np.sqrt(float(data['ecutrho'])) + 4, 0.01)
+    orbitals = sorted(data['orbitals'], key=lambda o: o[0])
+    if [o[0] for o in orbitals] != list(range(len(orbitals))):
+        raise ValueError('the PAO indices of the orbitals must be 0, 1, ..., N - 1')
+    tables = {}
+    basis = []
+    for _, atom, elem, l, m, label in orbitals:
+        if (elem, label) not in tables:
+            elem_dir = element_directory(data['basispath'], elem)
+            tab = np.loadtxt(os.path.join(data['basispath'], elem_dir, f'{label}.dat'))
+            tables[(elem, label)] = radialfft_simpson(tab[:, 0], tab[:, 1], int(l), qmesh, volume)
+        basis.append(
+            {
+                'tau': np.asarray(data['positions'][atom - 1], dtype=float),
+                'l': int(l),
+                'm': int(m),
+                'qmesh': qmesh,
+                'wfc_g': tables[(elem, label)],
+            }
+        )
+    return basis
+
+
+class PlaneWaveStates:
+    r"""The PAO Bloch functions on plane waves: exact matrix elements and position matrix.
+
+    The bands are rebuilt from PAOFLOW's own orbitals, on the sphere :math:`|\mathbf k+\mathbf G|^2
+    \le E_{\rm wfc}` of every k (:func:`pao_plane_wave_basis`,
+    :func:`~PAOFLOW.projection.do_atwfc_proj.calc_atwfc_k`), Löwdin-orthonormalised with their
+    plane-wave overlap :math:`S(\mathbf k)` (PAOFLOW's, checked against ``data['overlap']``) and
+    expanded with the Löwdin coefficients,
+    :math:`\psi_{n\mathbf k} = \sum_\mu\tilde c_{\mu n}(\mathbf k)\,\tilde\phi_{\mu\mathbf k}`,
+    :math:`\tilde\phi_{\mathbf k} = \phi_{\mathbf k}S(\mathbf k)^{-1/2}`. Then
+
+    .. math::
+
+        M_{nm}(\mathbf k,\mathbf q,\mathbf G) = \langle\psi_{n\mathbf k}|e^{-i(\mathbf q+\mathbf G)
+            \cdot\mathbf r}|\psi_{m\mathbf k+\mathbf q}\rangle
+            = \frac{1}{\Omega}\int_\Omega u^*_{n\mathbf k}\,u_{m\mathbf k'}\,
+            e^{-i(\mathbf G+\mathbf G_0)\cdot\mathbf r}\,d^3r,
+
+    with the periodic parts :math:`u` and :math:`\mathbf k + \mathbf q = \mathbf k' + \mathbf G_0`
+    (:math:`\mathbf k'` on the grid): the FFT of the products on a grid free of aliasing for
+    :math:`|\mathbf q+\mathbf G| \le` ``q_max``. Nothing is dropped: the products of orbitals on
+    different sites and the Löwdin tails, which the one-centre form factors leave out, are in.
+
+    Parameters
+    ----------
+    data : dict
+        The input of :func:`evaluate`, with ``'ecutwfc'`` and ``'ecutrho'`` (Ry) and optionally
+        ``'overlap'``, PAOFLOW's :math:`S(\mathbf k)`, ``(nk, N, N)``.
+    cts : list (spin) of ndarray ``(nk, N, nb)``
+        Löwdin coefficients.
+    dims, idx : ndarray
+        Grid dimensions and integer coordinates of each k (:func:`grid_indices`); the states are
+        built at :math:`\mathbf k` = ``idx / dims`` (crystal coordinates).
+    nstore : int
+        Bands kept (the lowest ``nstore``).
+    q_max : float
+        Cutoff of :math:`|\mathbf q+\mathbf G|` (bohr⁻¹).
+    cache_gb : float
+        The periodic parts of all k are kept on the FFT grid when they fit in this many GB, else
+        they are rebuilt for every q.
+    """
+
+    def __init__(
+        self,
+        data: dict,
+        cts: list,
+        dims: np.ndarray,
+        idx: np.ndarray,
+        nstore: int,
+        q_max: float,
+        cache_gb: float = 4.0,
+    ):
+        from .projection.do_atwfc_proj import calc_atwfc_k
+        from .response.coupled_crystal import miller_sphere, smooth_size
+        from .utils.parallel_resources import core_budget
+
+        self._atwfc = calc_atwfc_k
+        self.lattice = np.asarray(data['lattice'], dtype=float)
+        self.recip = 2.0 * np.pi * np.linalg.inv(self.lattice).T
+        self.ecut = float(data['ecutwfc'])
+        self.basis = pao_plane_wave_basis(data)
+        self.kcart = (idx / dims) @ self.recip
+        self.nk = idx.shape[0]
+        self.nstore = int(nstore)
+        self.workers = core_budget()
+        overlap = data.get('overlap')
+        self.mill = []
+        self.coef = [[] for _ in cts]
+        dev = 0.0
+        for ik in range(self.nk):
+            mill = miller_sphere(self.kcart[ik], self.recip, self.ecut)
+            phi = self.orbitals(self.kcart[ik], mill)
+            s = np.conj(phi) @ phi.T
+            if overlap is not None:
+                dev = max(dev, float(np.abs(s - overlap[ik]).max()))
+            x = self._inverse_sqrt(s)
+            self.mill.append(mill)
+            for c, ct in zip(self.coef, cts):
+                c.append(np.ascontiguousarray((x @ ct[ik][:, : self.nstore]).T @ phi))
+        self.overlap_deviation = dev if overlap is not None else None
+        if overlap is not None and dev > 1.0e-6:
+            raise ValueError(
+                f'the plane-wave overlap of the rebuilt orbitals differs from PAOFLOW S(k) by {dev:.2e}: '
+                "exact matrix elements need the basis of basispath (configuration 'standard' or "
+                "'extended', no pseudo-atomic shells) and the positions of the PAOFLOW run"
+            )
+        # FFT grid: products u*_k u_k' span 2 m, the wanted components |G + G0| <= w
+        m = np.max([np.abs(mi).max(axis=1) for mi in self.mill], axis=0)
+        w = (
+            np.floor(q_max * np.linalg.norm(self.lattice, axis=1) / (2.0 * np.pi) + 0.5).astype(int)
+            + 1
+        )
+        self.grid = tuple(smooth_size(int(2 * m[i] + w[i] + 1)) for i in range(3))
+        self.n_r = int(np.prod(self.grid))
+        size = len(cts) * self.nk * self.nstore * self.n_r * 16
+        self.cache = None
+        if size <= cache_gb * 1.0e9:
+            self.cache = [
+                [self._to_grid(c[ik], self.mill[ik]) for ik in range(self.nk)] for c in self.coef
+            ]
+
+    def orbitals(self, kcart: np.ndarray, mill: np.ndarray) -> np.ndarray:
+        """PAOFLOW's orbitals :math:`\\phi_\\mu(\\mathbf k+\\mathbf G)` on the plane waves ``mill``, ``(N, npw)``."""
+        gk = {
+            'xk': np.asarray(kcart, dtype=float),
+            'igwx': int(mill.shape[1]),
+            'mill': mill,
+            'bg': self.recip.T,
+            'gamma_only': False,
+        }
+        return self._atwfc(self.basis, gk)
+
+    @staticmethod
+    def _inverse_sqrt(s: np.ndarray) -> np.ndarray:
+        w, v = np.linalg.eigh(0.5 * (s + np.conj(s).T))
+        return (v / np.sqrt(w)) @ np.conj(v).T
+
+    def _to_grid(self, coef: np.ndarray, mill: np.ndarray) -> np.ndarray:
+        from scipy import fft as sfft
+
+        g = self.grid
+        box = np.zeros((coef.shape[0],) + g, dtype=complex)
+        box[:, mill[0] % g[0], mill[1] % g[1], mill[2] % g[2]] = coef
+        return sfft.ifftn(box, axes=(1, 2, 3), workers=self.workers) * self.n_r
+
+    def periodic(self, spin: int, ik: int) -> np.ndarray:
+        """Periodic parts :math:`u_{n\\mathbf k}(\\mathbf r)` of the stored bands on the FFT grid."""
+        if self.cache is not None:
+            return self.cache[spin][ik]
+        return self._to_grid(self.coef[spin][ik], self.mill[ik])
+
+    def matrix_elements(self, u_k, u_kq, nsel, msel, gsel, g0_shift) -> np.ndarray:
+        """``M[pair, G]`` for the band pairs ``(nsel, msel)`` and the G vectors ``gsel`` (integer)."""
+        from scipy import fft as sfft
+
+        prod = np.conj(u_k[nsel]) * u_kq[msel]
+        f = sfft.fftn(prod, axes=(1, 2, 3), workers=self.workers)
+        g = np.mod(gsel + g0_shift, self.grid)
+        return f[:, g[:, 0], g[:, 1], g[:, 2]] / self.n_r
+
+    def chi0(
+        self,
+        spin: int,
+        ikq: np.ndarray,
+        g0_shift: np.ndarray,
+        gsel: np.ndarray,
+        K: np.ndarray,
+        full: bool,
+        head_index: int | None = None,
+        threshold: float = 1.0e-10,
+        batch: int = 4096,
+    ) -> tuple[np.ndarray, float]:
+        r""":math:`\chi^0_{\mathbf G\mathbf G'}(\mathbf q) = \sum_{\mathbf k nm}K_{nm}M_{nm}(\mathbf G)
+        M^*_{nm}(\mathbf G')` of one spin.
+
+        Parameters
+        ----------
+        ikq : ndarray
+            Index of :math:`\mathbf k + \mathbf q` on the grid, for every k.
+        g0_shift : ndarray, shape (nk, 3)
+            :math:`\mathbf G_0` (integer) of every k.
+        gsel : ndarray, shape (nG, 3)
+            Integer :math:`\mathbf G` of the sum.
+        K : ndarray, shape (nk, nb, nb)
+            Kernel (:func:`response_kernel`, as used); pairs below ``threshold`` times its largest
+            element are skipped.
+        full : bool
+            The whole matrix, else its diagonal.
+        head_index : int, optional
+            Row of :math:`\mathbf G = 0`: also return the interband (n != m) :math:`\chi^0` there.
+
+        Returns
+        -------
+        (ndarray, float)
+            :math:`\chi^0` (``(nG, nG)`` or ``(nG,)``) and the interband head (0 without
+            ``head_index``).
+        """
+        nG = gsel.shape[0]
+        chi = np.zeros((nG, nG), dtype=complex) if full else np.zeros(nG)
+        head = 0.0
+        kmax = float(np.abs(K).max()) if K.size else 0.0
+        if kmax == 0.0:
+            return chi, head
+        cut = threshold * kmax
+        rows, weights = [], []
+        count = 0
+        for ik in range(self.nk):
+            nsel, msel = np.nonzero(np.abs(K[ik, : self.nstore, : self.nstore]) > cut)
+            if nsel.size == 0:
+                continue
+            kv = K[ik, nsel, msel]
+            M = self.matrix_elements(
+                self.periodic(spin, ik),
+                self.periodic(spin, ikq[ik]),
+                nsel,
+                msel,
+                gsel,
+                g0_shift[ik],
+            )
+            if head_index is not None:
+                inter = nsel != msel
+                head += float(np.sum(kv[inter] * np.abs(M[inter, head_index]) ** 2))
+            if full:
+                rows.append(M)
+                weights.append(kv)
+                count += kv.size
+                if count >= batch:
+                    Mb = np.concatenate(rows)
+                    chi += (Mb.T * np.concatenate(weights)) @ np.conj(Mb)
+                    rows, weights, count = [], [], 0
+            else:
+                chi += kv @ (np.abs(M) ** 2)
+        if full and rows:
+            Mb = np.concatenate(rows)
+            chi += (Mb.T * np.concatenate(weights)) @ np.conj(Mb)
+        return chi, head
+
+    def position_matrix(self, comm=None, h: float = 1.0e-4) -> np.ndarray:
+        r"""Position matrix of the Löwdin orbitals,
+        :math:`d^\alpha_{\mu\nu}(\mathbf k) = \sum_{\mathbf R}e^{i\mathbf k\cdot\mathbf R}
+        \langle\tilde\phi_{\mu\mathbf 0}|r_\alpha|\tilde\phi_{\nu\mathbf R}\rangle
+        = i\langle\tilde u_{\mu\mathbf k}|\partial_{k_\alpha}\tilde u_{\nu\mathbf k}\rangle`,
+        ``(nk, 3, N, N)``, for :func:`velocity_head`.
+
+        The periodic parts of the Löwdin orbitals are differentiated by central differences (step
+        ``h`` bohr⁻¹) on the plane waves of each k. The result holds the site positions (from the
+        structure factor), the on-site dipoles, the intersite ones and those of the Löwdin tails:
+        with it the velocity head is the q -> 0 limit of the exact matrix elements. k-points are
+        shared out over the ranks of ``comm``.
+        """
+        rank, size = (0, 1) if comm is None else (comm.Get_rank(), comm.Get_size())
+        N = len(self.basis)
+        X = np.zeros((self.nk, 3, N, N), dtype=complex)
+        eye = np.eye(3)
+        for ik in range(rank, self.nk, size):
+            mill = self.mill[ik]
+            u0 = self._lowdin(self.orbitals(self.kcart[ik], mill))
+            for a in range(3):
+                up = self._lowdin(self.orbitals(self.kcart[ik] + h * eye[a], mill))
+                um = self._lowdin(self.orbitals(self.kcart[ik] - h * eye[a], mill))
+                xa = 1j * (np.conj(u0) @ ((up - um) / (2.0 * h)).T)
+                X[ik, a] = 0.5 * (xa + np.conj(xa).T)
+        if comm is not None:
+            from mpi4py import MPI
+
+            comm.Allreduce(MPI.IN_PLACE, X, op=MPI.SUM)
+        return X
+
+    def _lowdin(self, phi: np.ndarray) -> np.ndarray:
+        """Löwdin orbitals :math:`\\tilde\\phi_\\mu = \\sum_\\lambda\\phi_\\lambda(S^{-1/2})_{\\lambda\\mu}` (rows)."""
+        return self._inverse_sqrt(np.conj(phi) @ phi.T).T @ phi
 
 
 # --------------------------------------------------------------------------------------------
@@ -686,6 +1001,16 @@ def evaluate(data: dict, comm=None) -> dict:
         - ``'local_fields'`` (optional): ``False`` (default, diagonal in G), ``True`` (the full
           matrix, see the module docstring) or ``'diagonal'`` (the matrix route with
           :math:`\chi^0` cut to its diagonal: equal to ``False`` to rounding; a check).
+        - ``'matrix_elements'`` (optional): ``'one_centre'`` (default, the form factors of
+          :class:`SiteFormFactors`) or ``'exact'`` (:class:`PlaneWaveStates`; needs
+          ``'ecutwfc'`` and ``'ecutrho'`` in Ry, and checks the rebuilt orbitals against PAOFLOW's
+          ``'overlap'`` :math:`S(\mathbf k)`, ``(nk, N, N)``, when given). With ``'exact'`` the
+          velocity head takes the full position matrix of the Löwdin orbitals
+          (:meth:`PlaneWaveStates.position_matrix`) and the finite-difference head the exact
+          elements. ``'exact_cache_gb'`` (default 4): memory per process for the periodic parts.
+        - ``'pao_phase'`` (optional, default True): the :math:`(-1)^l` of PAOFLOW's orbitals in the
+          one-centre form factors (:class:`SiteFormFactors`); False reproduces the runs before
+          18 December 2026.
     comm : mpi4py communicator, optional
         The q-points are distributed over its ranks; every rank returns the result.
 
@@ -700,7 +1025,10 @@ def evaluate(data: dict, comm=None) -> dict:
         null space) and ``'eps_bins'`` (``|Q|`` bins, mean diagonal eps). ``'local_fields'``, and
         with local fields ``'eps_q_min'``: the diagonal element :math:`\varepsilon_{00}` and the
         macroscopic :math:`1/[\varepsilon^{-1}]_{00}` at the shortest q of the mesh (means over its
-        star), else None.
+        star), else None. ``'matrix_elements'``, ``'pao_phase'``, ``'eps_inf_velocity_one_centre'``
+        (the velocity head with the one-centre position matrix; equal to ``'eps_inf_velocity'``
+        unless ``'exact'``), and with ``'exact'`` ``'overlap_deviation'`` (largest
+        :math:`|S - S_{\rm PAOFLOW}|`, None without ``'overlap'``) and ``'fft_grid'``.
     """
     from .ACBN0 import lindhard_static
 
@@ -746,6 +1074,13 @@ def evaluate(data: dict, comm=None) -> dict:
     if local_fields not in (False, True, 'diagonal'):
         raise ValueError(f"local_fields must be False, True or 'diagonal', got {local_fields!r}")
     full = bool(local_fields)
+    matrix_elements = data.get('matrix_elements', 'one_centre')
+    if matrix_elements not in ('one_centre', 'exact'):
+        raise ValueError(
+            f"matrix_elements must be 'one_centre' or 'exact', got {matrix_elements!r}"
+        )
+    exact = matrix_elements == 'exact'
+    pao_phase = bool(data.get('pao_phase', True))
 
     # form factors of the cell
     orbitals = data['orbitals']
@@ -770,7 +1105,7 @@ def evaluate(data: dict, comm=None) -> dict:
         if key not in site_cache:
             r, u = radials[elem]
             site_cache[key] = SiteFormFactors(
-                [(label, l, m) for _, _, l, m, label in orbs], r, u, q_tab_max
+                [(label, l, m) for _, _, l, m, label in orbs], r, u, q_tab_max, pao_phase=pao_phase
             )
         sites.append(
             (
@@ -787,17 +1122,29 @@ def evaluate(data: dict, comm=None) -> dict:
     if head_mode not in ('velocity', 'finite_difference'):
         raise ValueError(f"head must be 'velocity' or 'finite_difference', got {head_mode!r}")
     eps_tensor = np.eye(3)
-    eps_vel = 1.0
+    eps_vel = eps_vel_oc = 1.0
+    states = None
+    if exact:
+        nstore = max(int(np.max(np.where(ok.any(axis=0))[0])) + 1 for ok in valid)
+        states = PlaneWaveStates(
+            data, cts, dims, idx, nstore, q_max, float(data.get('exact_cache_gb', 4.0))
+        )
+        positions_x = states.position_matrix(comm)  # exact X(k), every rank
     if rank == 0:
         dip = np.zeros((3, N, N))
         for ind, tau, ff in sites:
             block = site_dipoles(ff) + tau[:, None, None] * np.eye(ind.size)[None]
             dip[:, ind[:, None], ind[None, :]] = block
-        eps_vel, eps_tensor = velocity_head(
+        eps_vel_oc, eps_tensor = velocity_head(
             eigs, cts, ps, dims, idx, lattice, dip, sigma, prefactor, 2.0 * sigma, valid
         )
+        eps_vel = eps_vel_oc
+        if exact:
+            eps_vel, eps_tensor = velocity_head(
+                eigs, cts, ps, dims, idx, lattice, positions_x, sigma, prefactor, 2.0 * sigma, valid
+            )
     if comm is not None:
-        eps_vel, eps_tensor = comm.bcast((eps_vel, eps_tensor), root=0)
+        eps_vel, eps_vel_oc, eps_tensor = comm.bcast((eps_vel, eps_vel_oc, eps_tensor), root=0)
 
     # shell form factors on a fine table
     q_fine = np.linspace(0.0, q_tab_max, 4001)
@@ -839,22 +1186,34 @@ def evaluate(data: dict, comm=None) -> dict:
         qn = np.linalg.norm(Qs, axis=1)
         keep = (qn <= q_max) & (qn > 1e-10)
         Qs, qn = Qs[keep], qn[keep]
-        F = cell_ff(Qs)
-        f_pairs = pair_factors(F, blocks)
+        at_head = abs(np.linalg.norm(qvec) - q_min) < 1e-8
+        if exact:
+            gsel = gint[keep]
+            g0_shift = np.rint(idx / dims + qfrac - idx[ikq] / dims).astype(int)
+            head_index = int(np.flatnonzero(np.all(gsel == 0, axis=1))[0]) if at_head else None
+        else:
+            F = cell_ff(Qs)
+            f_pairs = pair_factors(F, blocks)
         chi = np.zeros((qn.size, qn.size), dtype=complex) if full else np.zeros(qn.size)
-        for e, ct, p, ok in zip(eigs, cts, ps, valid):
+        for spin, (e, ct, p, ok) in enumerate(zip(eigs, cts, ps, valid)):
             K = response_kernel(e, e[ikq], p, p[ikq], sigma, prefactor)
             K *= ok[:, :, None] & ok[ikq][:, None, :]
             if intraband == 'lindhard':
                 K_used = K * interband
             else:
                 K_used = K * (interband + np.eye(nb)[None])
+            if exact:
+                chi_s, h = states.chi0(spin, ikq, g0_shift, gsel, K_used, full, head_index)
+                chi += chi_s
+                if at_head:
+                    head.append((np.linalg.norm(qvec), h))
+                continue
             gamma = gamma_tensor_sites(ct, ct[ikq], K_used, blocks)
             if full:
                 chi += f_pairs @ gamma @ np.conj(f_pairs).T
             else:
                 chi += chi0_from_gamma(gamma, f_pairs)
-            if abs(np.linalg.norm(qvec) - q_min) < 1e-8:
+            if at_head:
                 mask = 1.0 - np.eye(nb)[None]
                 Fq = cell_ff(qvec[None])[0]
                 head.append((np.linalg.norm(qvec), scale * chi0_direct(ct, ct[ikq], K, Fq, mask)))
@@ -943,6 +1302,11 @@ def evaluate(data: dict, comm=None) -> dict:
         'eps_bins': (0.5 * (bins[1:] + bins[:-1]), eps_bins),
         'local_fields': local_fields,
         'eps_q_min': tuple(float(v) for v in np.mean(lfe_head, axis=0)) if lfe_head else None,
+        'matrix_elements': matrix_elements,
+        'pao_phase': pao_phase,
+        'eps_inf_velocity_one_centre': eps_vel_oc,
+        'overlap_deviation': None if states is None else states.overlap_deviation,
+        'fft_grid': None if states is None else states.grid,
     }
 
 

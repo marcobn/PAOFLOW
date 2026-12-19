@@ -1002,6 +1002,7 @@ class ACBN0:
         rpa_qmax=6.0,
         rpa_intraband='lindhard',
         rpa_local_fields=False,
+        rpa_matrix_elements='one_centre',
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
@@ -1063,6 +1064,14 @@ class ACBN0:
             ``True``: ``'rpa'`` inverts the full matrix eps_GG'(q) (local fields,
             README section 6 "v2"; :mod:`PAOFLOW.acbn0_rpa`). Default ``False``:
             diagonal in G.
+        rpa_matrix_elements : {'one_centre', 'exact'}, optional
+            Matrix elements of ``'rpa'``. ``'one_centre'`` (default): the form
+            factors of the orbitals of each site, products of orbitals on
+            different sites dropped. ``'exact'``: those of the PAO Bloch functions
+            themselves, rebuilt on the plane waves of the run
+            (:class:`PAOFLOW.acbn0_rpa.PlaneWaveStates`; the cutoffs come from
+            ``scf.out``, and the rebuilt orbitals are checked against S(k)). About
+            ten times slower; needs a basis built from ``basispath`` alone.
         screening_smearing : float, optional
             Width (eV) of the Gaussian that samples the density of states at
             E_F for ``screening``. Default: ``degauss`` of the template, else
@@ -1213,6 +1222,11 @@ class ACBN0:
         if rpa_local_fields not in (False, True):
             raise ValueError(f'rpa_local_fields must be True or False, got {rpa_local_fields!r}')
         self.rpa_local_fields = bool(rpa_local_fields)
+        if rpa_matrix_elements not in ('one_centre', 'exact'):
+            raise ValueError(
+                f"rpa_matrix_elements must be 'one_centre' or 'exact', got {rpa_matrix_elements!r}"
+            )
+        self.rpa_matrix_elements = rpa_matrix_elements
         if screening == 'rpa':
             if not self.use_local_basis or not self.basispath:
                 raise ValueError(
@@ -2101,6 +2115,20 @@ class ACBN0:
                     return float(line.split()[4])
         raise RuntimeError(f'no lattice parameter in {fname}')
 
+    @staticmethod
+    def _read_cutoffs(fname: str) -> tuple[float, float]:
+        """Wave-function and charge-density cutoffs (Ry) of a ``pw.x`` output."""
+        ecutwfc = ecutrho = None
+        with open(fname) as f:
+            for line in f:
+                if 'kinetic-energy cutoff' in line:
+                    ecutwfc = float(line.split('=')[1].split()[0])
+                elif 'charge density cutoff' in line:
+                    ecutrho = float(line.split('=')[1].split()[0])
+        if ecutwfc is None or ecutrho is None:
+            raise RuntimeError(f'no cutoffs in {fname}')
+        return ecutwfc, ecutrho
+
     def _rpa_screening(
         self,
         eig_sets: list,
@@ -2168,7 +2196,11 @@ class ACBN0:
             'qmax': self.rpa_qmax,
             'intraband': self.rpa_intraband,
             'local_fields': self.rpa_local_fields,
+            'matrix_elements': getattr(self, 'rpa_matrix_elements', 'one_centre'),
         }
+        if data['matrix_elements'] == 'exact':
+            data['ecutwfc'], data['ecutrho'] = self._read_cutoffs('scf.out')
+            data['overlap'] = np.ascontiguousarray(np.moveaxis(np.asarray(Sks), 2, 0))
         with open(join(self.outputdir, 'rpa_in.pkl'), 'wb') as f:
             pickle.dump(data, f)
         command = f'{self.mpi_hartree} {self._python_exec()} compute_rpa.py'
@@ -2192,6 +2224,9 @@ class ACBN0:
                 'intraband': result['intraband'],
                 'local_fields': result.get('local_fields', False),
                 'eps_q_min': result.get('eps_q_min'),
+                'matrix_elements': result.get('matrix_elements', 'one_centre'),
+                'eps_inf_velocity_one_centre': result.get('eps_inf_velocity_one_centre'),
+                'overlap_deviation': result.get('overlap_deviation'),
                 'eps_inf_fd': result['eps_inf_fd'],
                 'head': result['head'],
                 'shift_eV': result['shift_eV'],
@@ -2201,7 +2236,8 @@ class ACBN0:
         self.screening_info = info
         print(
             f'ACBN0 screening (rpa, intraband {result["intraband"]}, local fields '
-            f'{result.get("local_fields", False)}): lambda_c '
+            f'{result.get("local_fields", False)}, matrix elements '
+            f'{result.get("matrix_elements", "one_centre")}): lambda_c '
             f'{result["lambda_c"]:.4f} bohr^-1, eps_inf {result["eps_inf"]:.3f}, '
             + ', '.join(f'dF0 {o} {HARTREE_TO_EV * d:.3f} eV' for o, d in self._rpa_delta.items()),
             flush=True,

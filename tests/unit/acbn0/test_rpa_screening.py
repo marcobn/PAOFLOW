@@ -1,7 +1,8 @@
 """Constrained static RPA screening of the ACBN0 monopole (``PAOFLOW.acbn0_rpa``, ``screening='rpa'``).
 
 - ``SiteFormFactors``: F(0) = 1; the Gaussian s orbital in closed form; every s, p, d pair against a brute-force
-  three-dimensional quadrature with PAOFLOW's (QE-ordered) real harmonics; the small-Q dipole.
+  three-dimensional quadrature with PAOFLOW's (QE-ordered) real harmonics, for PAOFLOW's orbitals (-1)^l R Y and for
+  R Y; the small-Q dipole in both conventions.
 - ``onsite_radial_set``: the radial tables come out orthonormal within each l.
 - ``gamma_tensor`` / ``chi0_from_gamma``: equal to the sum over the matrix elements themselves.
 - ``response_kernel``: non-positive, and the Fermi-surface limit for degenerate energies.
@@ -49,8 +50,11 @@ def _site():
     return orbitals, u
 
 
-def _brute_force(orbitals, u, Q, n_theta=48, n_phi=96):
-    """F_mu,nu(Q) by direct quadrature of phi_mu phi_nu exp(-iQ.r) on a radial x angular grid."""
+def _brute_force(orbitals, u, Q, n_theta=48, n_phi=96, pao_phase=True):
+    """F_mu,nu(Q) by direct quadrature of phi_mu phi_nu exp(-iQ.r) on a radial x angular grid.
+
+    phi = (-1)^l R Y, PAOFLOW's real-space orbitals (the i^l of calc_atwfc_k twice), or R Y.
+    """
     x, wx = np.polynomial.legendre.leggauss(n_theta)
     phi = np.linspace(0.0, 2.0 * np.pi, n_phi, endpoint=False)
     ct, ph = np.meshgrid(x, phi, indexing='ij')
@@ -60,6 +64,8 @@ def _brute_force(orbitals, u, Q, n_theta=48, n_phi=96):
     Y = []
     for _, l, m in orbitals:
         mm, sign = qe_harmonic(l, m)
+        if pao_phase:
+            sign *= (-1) ** l
         Y.append(sign * real_spherical_harmonic(l, mm, dirs))
     Y = np.array(Y)  # (n_orb, n_dir)
     phase = np.exp(-1j * np.outer(R, dirs @ Q))  # (nr, n_dir)
@@ -97,15 +103,22 @@ def test_form_factors_against_quadrature(Q):
     F = ff(Q[None])[0]
     F_ref = _brute_force(orbitals, u, Q)
     assert np.allclose(F, F_ref, atol=2e-5), np.abs(F - F_ref).max()
+    # the orbitals R Y (pao_phase=False): the cross-parity elements flip, F -> F(-Q) = F*
+    old = SiteFormFactors(orbitals, R, u, q_max=6.0, n_tab=3001, pao_phase=False)
+    assert np.allclose(old(Q[None])[0], np.conj(F), atol=1e-12)
+    assert not np.allclose(old(Q[None])[0], F, atol=1e-3)
 
 
-def test_small_q_dipole():
+@pytest.mark.parametrize('pao_phase', [True, False])
+def test_small_q_dipole(pao_phase):
     orbitals, u = _site()
-    ff = SiteFormFactors(orbitals, R, u, q_max=6.0, n_tab=6001)
+    ff = SiteFormFactors(orbitals, R, u, q_max=6.0, n_tab=6001, pao_phase=pao_phase)
     q = 1e-3
     F = ff(np.array([[0.0, 0.0, q]]))[0]
-    # <s|z|p_z>: p_z is QE m = 1 (z), angular factor 1/sqrt(3)
+    # <s|z|p_z> of R Y: p_z is QE m = 1 (z), angular factor 1/sqrt(3); PAOFLOW's p carries -1
     dip = trapezoid(u['1S'] * u['2P'] * R, R) / np.sqrt(3.0)
+    if pao_phase:
+        dip = -dip
     assert np.isclose(F[0, 1].imag / q, -dip, rtol=1e-3)
     assert abs(F[0, 2]) < 1e-9 and abs(F[0, 3]) < 1e-9
 
@@ -464,6 +477,7 @@ def test_driver_builds_the_worker_input(tmp_path, monkeypatch):
     driver.screening_info = {'lambda': 0.5, 'dos_total': 1.0}
     driver.rpa_qstep, driver.rpa_qmax, driver.rpa_intraband = 1, 6.0, 'lindhard'
     driver.rpa_local_fields = False
+    driver.rpa_matrix_elements = 'one_centre'
     driver.mpi_hartree, driver.ppath, driver._pao_meta = '', '', None
     s = 1.7  # a non-orthogonal one-orbital basis: c = 1/sqrt(s), Löwdin coefficient 1
     eig_sets = [[(np.array([x * 27.211396132]), np.array([[1.0 / np.sqrt(s)]])) for x in e]]
@@ -478,7 +492,198 @@ def test_driver_builds_the_worker_input(tmp_path, monkeypatch):
     assert np.allclose(inp['ct'][0], 1.0) and np.allclose(inp['kcrys'], data['kcrys'])
     assert inp['orbitals'] == [(0, 1, 'X', 0, 1, '1S')] and inp['g_s'] == 2.0
     assert inp['local_fields'] is False and info['local_fields'] is False
+    assert inp['matrix_elements'] == 'one_centre' and 'overlap' not in inp
+    assert info['matrix_elements'] == 'one_centre'
     ref = evaluate(inp)
     assert driver._rpa_delta['X-1s'] == pytest.approx(ref['delta_F0']['X-1s'])
     assert info['lambda'] == pytest.approx(ref['lambda_c']) and info['lambda_tf'] == 0.5
     assert info['eps_inf'] == pytest.approx(1.0) and info['dos_total'] == 1.0
+
+
+# ------------------------------------------------------------------------------------------------
+# exact matrix elements (PlaneWaveStates)
+# ------------------------------------------------------------------------------------------------
+
+
+def _sp_crystal(tmp_path, a, alpha_s, alpha_p, dims, ecut, t=0.05, t_sp=0.04, qmax=1.2):
+    """s and p (QE order z, x, y) on one site of a cubic lattice; Löwdin-basis H(k) with s-p_z hopping along z.
+
+    An insulator (s band at -0.3, p bands at +0.3 and +0.5 hartree) whose bands mix s and p_z, so that the matrix
+    elements depend on the relative sign of the s and p orbitals.
+    """
+    from PAOFLOW.acbn0_rpa import grid_indices
+
+    d = tmp_path / 'X'
+    d.mkdir(exist_ok=True)
+    np.savetxt(d / '1S.dat', np.column_stack([R, _u(0, alpha_s)]))
+    np.savetxt(d / '2P.dat', np.column_stack([R, _u(1, alpha_p)]))
+    dims = np.asarray(dims)
+    grid = (
+        np.array(np.meshgrid(*[np.arange(n) for n in dims], indexing='ij')).reshape(3, -1).T / dims
+    )
+    kz = 2.0 * np.pi * grid[:, 2]
+    h = np.zeros((grid.shape[0], 4, 4), dtype=complex)
+    h[:, 0, 0] = -0.3 - 2.0 * t * np.cos(kz)
+    h[:, 1, 1] = 0.3 + 2.0 * t * np.cos(kz)
+    h[:, 2, 2] = h[:, 3, 3] = 0.5
+    h[:, 0, 1] = 2.0j * t_sp * np.sin(kz)
+    h[:, 1, 0] = np.conj(h[:, 0, 1])
+    e, c = np.linalg.eigh(h)
+    _, idx = grid_indices(grid)
+    rho_r = _u(0, alpha_s) ** 2
+    data = {
+        'eig': [e * 27.211396132],
+        'ct': [c],
+        'kcrys': grid,
+        'lattice': a * np.eye(3),
+        'positions': np.zeros((1, 3)),
+        'orbitals': [(0, 1, 'X', 0, 1, '1S')] + [(i, 1, 'X', 1, i, '2P') for i in (1, 2, 3)],
+        'basispath': str(tmp_path),
+        'hub_idx': np.array([], dtype=int),
+        'sigma_eV': 0.3,
+        'g_s': 2.0,
+        'volume': a**3,
+        'shells': {'X-1s': (R, rho_r)},
+        'qstep': 1,
+        'qmax': qmax,
+        'ecutwfc': ecut,
+        'ecutrho': 4.0 * ecut,
+    }
+    return data, dims, idx, e, c
+
+
+def test_exact_matrix_elements_of_separated_sites_are_the_one_centre_ones(tmp_path):
+    """Sites far apart: no two-centre products, so the exact route equals the one-centre one, with PAOFLOW's
+    (-1)^l and not without it (the bands mix s and p_z); the exact position matrix is the site's dipoles."""
+    data, *_ = _sp_crystal(tmp_path, a=11.0, alpha_s=0.9, alpha_p=0.6, dims=(2, 2, 6), ecut=40.0)
+    data['local_fields'] = True
+    out = {}
+    for name, extra in (
+        ('oc', {}),
+        ('old', {'pao_phase': False}),
+        ('ex', {'matrix_elements': 'exact'}),
+    ):
+        out[name] = evaluate(dict(data, **extra))
+    f = {k: v['F0_screened']['X-1s'] for k, v in out.items()}
+    assert 0.0 < out['ex']['delta_F0']['X-1s'] < out['ex']['F0_exact']['X-1s']
+    assert f['ex'] == pytest.approx(f['oc'], rel=1e-5)
+    assert abs(f['old'] - f['ex']) > 100.0 * abs(f['oc'] - f['ex'])
+    ex = out['ex']
+    assert ex['matrix_elements'] == 'exact' and ex['overlap_deviation'] is None
+    assert ex['eps_inf_velocity'] == pytest.approx(ex['eps_inf_velocity_one_centre'], rel=1e-5)
+    assert ex['eps_inf_velocity'] > 1.01
+    assert out['old']['eps_inf_velocity'] != pytest.approx(ex['eps_inf_velocity'], rel=1e-3)
+
+
+def test_exact_velocity_head_is_the_small_q_limit_of_the_exact_matrix_elements(tmp_path):
+    """Overlapping sites: the Löwdin position matrix has intersite parts, and the velocity head built with it is
+    the small-q limit of the exact interband chi0. The rebuilt states are orthonormal."""
+    from PAOFLOW.acbn0_rpa import (
+        PlaneWaveStates,
+        onsite_radial_set,
+        site_dipoles,
+        velocity_head,
+    )
+
+    a = 4.5
+    data, dims, idx, e, c = _sp_crystal(
+        tmp_path, a=a, alpha_s=0.4, alpha_p=0.3, dims=(3, 3, 40), ecut=25.0
+    )
+    nk = idx.shape[0]
+    states = PlaneWaveStates(data, [c], dims, idx, 4, q_max=1.0)
+    # orthonormal Bloch states: M_nm(q = 0, G = 0) = delta_nm
+    u = states.periodic(0, 5)
+    n, m = np.meshgrid(np.arange(4), np.arange(4), indexing='ij')
+    M = states.matrix_elements(u, u, n.ravel(), m.ravel(), np.zeros((1, 3), int), np.zeros(3, int))
+    assert np.allclose(M[:, 0].reshape(4, 4), np.eye(4), atol=1e-10)
+    # the exact position matrix differs from the one-centre one (sites + on-site dipoles)
+    X = states.position_matrix()
+    r, uu = onsite_radial_set(str(tmp_path), 'X', ['1S', '2P'])
+    ff = SiteFormFactors([('1S', 0, 1), ('2P', 1, 1), ('2P', 1, 2), ('2P', 1, 3)], r, uu, q_max=2.0)
+    assert np.abs(X - site_dipoles(ff)[None]).max() > 1e-2
+    # velocity head against the interband chi0 at the shortest q along z
+    sigma, pref = 0.002, 2.0 / (nk * a**3)
+    p = np.zeros((nk, 4))
+    _, eps = velocity_head([e], [c], [p], dims, idx, data['lattice'], X, sigma, pref, 1e-6)
+    shift = np.array([0, 0, 1])
+    ikq = np.array([np.flatnonzero((idx == (i + shift) % dims).all(axis=1))[0] for i in idx])
+    qfrac = shift / dims
+    g0_shift = np.rint(idx / dims + qfrac - idx[ikq] / dims).astype(int)
+    K = response_kernel(e, e[ikq], p, p[ikq], sigma, pref) * (1.0 - np.eye(4)[None])
+    _, head = states.chi0(0, ikq, g0_shift, np.zeros((1, 3), int), K, False, head_index=0)
+    q = 2.0 * np.pi / (a * dims[2])
+    eps_fd = 1.0 - 4.0 * np.pi * head / q**2
+    assert eps[2, 2] > 1.05
+    assert eps_fd == pytest.approx(eps[2, 2], rel=0.02)
+
+
+def test_exact_route_rejects_a_basis_that_is_not_paoflow_s(tmp_path):
+    from PAOFLOW.acbn0_rpa import PlaneWaveStates
+
+    data, dims, idx, _, c = _sp_crystal(
+        tmp_path, a=4.5, alpha_s=0.4, alpha_p=0.3, dims=(2, 2, 2), ecut=25.0
+    )
+    states = PlaneWaveStates(data, [c], dims, idx, 4, q_max=1.0)
+    assert states.overlap_deviation is None
+    phi = states.orbitals(states.kcart[0], states.mill[0])
+    S = np.conj(phi) @ phi.T
+    data['overlap'] = np.repeat(S[None], idx.shape[0], axis=0)  # right at Gamma only
+    with pytest.raises(ValueError, match='overlap'):
+        PlaneWaveStates(data, [c], dims, idx, 4, q_max=1.0)
+
+
+def test_driver_passes_cutoffs_and_overlap_to_the_exact_route(tmp_path, monkeypatch):
+    import pickle
+
+    from PAOFLOW import ACBN0 as acbn0_module
+    from PAOFLOW.ACBN0 import ACBN0
+
+    monkeypatch.chdir(tmp_path)
+    data, e = _one_band_data(tmp_path, ef_shift=0.0)
+    a = 4.0
+    (tmp_path / 'scf.out').write_text(
+        f'     lattice parameter (alat)  =       {a:.4f}  a.u.\n'
+        '     kinetic-energy cutoff     =      45.0000  Ry\n'
+        '     charge density cutoff     =     360.0000  Ry\n'
+    )
+    out = tmp_path / 'output'
+    out.mkdir()
+    (out / 'pao_basis.dat').write_text('0 1 X 0 1 1S\n')
+
+    def fake_run(
+        cmd, check
+    ):  # the inputs reach the worker; evaluate one-centre (the fake S is not the basis')
+        with open(out / 'rpa_in.pkl', 'rb') as f:
+            inp = pickle.load(f)
+        with open(out / 'rpa_out.pkl', 'wb') as f:
+            pickle.dump(evaluate(dict(inp, matrix_elements='one_centre')), f)
+
+    monkeypatch.setattr(acbn0_module.subprocess, 'run', fake_run)
+    driver = ACBN0.__new__(ACBN0)
+    driver.outputdir = str(out)
+    driver.basispath = str(tmp_path)
+    driver.screening = 'rpa'
+    driver.screening_smearing = data['sigma_eV']
+    driver.screening_info = {'lambda': 0.5}
+    driver.rpa_qstep, driver.rpa_qmax, driver.rpa_intraband = 1, 6.0, 'lindhard'
+    driver.rpa_local_fields = True
+    driver.rpa_matrix_elements = 'exact'
+    driver.mpi_hartree, driver.ppath, driver._pao_meta = '', '', None
+    s = 1.7
+    eig_sets = [[(np.array([x * 27.211396132]), np.array([[1.0 / np.sqrt(s)]])) for x in e]]
+    sks = np.full((1, 1, e.size), s, dtype=complex)
+    driver._rpa_screening(
+        eig_sets,
+        sks,
+        data['kcrys'],
+        np.array([], int),
+        {'X-1s': [_s_cgbf(0.5)]},
+        a * np.eye(3),
+        np.zeros((1, 3)),
+        a**3,
+    )
+    with open(out / 'rpa_in.pkl', 'rb') as f:
+        inp = pickle.load(f)
+    assert inp['matrix_elements'] == 'exact' and inp['local_fields'] is True
+    assert inp['ecutwfc'] == 45.0 and inp['ecutrho'] == 360.0
+    assert inp['overlap'].shape == (e.size, 1, 1) and np.allclose(inp['overlap'], s)
