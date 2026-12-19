@@ -224,6 +224,39 @@ def test_bare_density_and_the_rpa_monopole_shift():
     assert shift == 0.123 and f0 > 0.0
 
 
+def test_selective_screening_leaves_the_other_shells_bare():
+    """screened_shells: only the named shells get the monopole shift; screening_constraint picks the manifolds of
+    the constraint (all Hubbard shells, or the screened ones)."""
+    driver = _driver('self_free', 'rpa')
+    driver._rpa_delta = {'Fe-3d': 0.123, 'O-2p': 0.045}
+    driver.screened_shells = ('Fe-3d',)
+    shift_d, f0_d = driver._monopole_shift(_d_shell(), 'Fe-3d')
+    shift_p, f0_p = driver._monopole_shift(_d_shell(), 'O-2p')
+    assert shift_d == 0.123 and shift_p == 0.0 and f0_p == pytest.approx(f0_d) and f0_d > 0.0
+    assert driver._is_screened('Fe-3d') and not driver._is_screened('O-2p')
+    driver.screening_constraint = 'hubbard'
+    assert driver._constraint_shells(['Fe-3d', 'O-2p']) == ['Fe-3d', 'O-2p']
+    driver.screening_constraint = 'screened'
+    assert driver._constraint_shells(['Fe-3d', 'O-2p']) == ['Fe-3d']
+    driver.screened_shells = ('Ni-3d',)
+    with pytest.raises(ValueError, match='not Hubbard shells'):
+        driver._constraint_shells(['Fe-3d', 'O-2p'])
+    # default: every shell; the Thomas-Fermi route follows the same switch; nothing without screening
+    driver.screened_shells = None
+    assert driver._is_screened('O-2p') and driver._constraint_shells(['Fe-3d', 'O-2p']) == [
+        'Fe-3d',
+        'O-2p',
+    ]
+    tf = _driver('self_free', 'thomas_fermi')
+    tf.screening_info = {'lambda': 0.5}
+    tf.screened_shells = ('Fe-3d',)
+    assert (
+        tf._monopole_shift(_d_shell(), 'Fe-3d')[0] > 0.0
+        and tf._monopole_shift(_d_shell(), 'O-2p')[0] == 0.0
+    )
+    assert not _driver('self_free', None)._is_screened('Fe-3d')
+
+
 def _gaussian_charge(sigma, r):
     """Radial density of a normalized 3D Gaussian charge; form factor exp(-q^2 sigma^2 / 2)."""
     return 4 * np.pi * r**2 * (2 * np.pi * sigma**2) ** -1.5 * np.exp(-(r**2) / (2 * sigma**2))

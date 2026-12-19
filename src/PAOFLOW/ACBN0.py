@@ -1003,6 +1003,8 @@ class ACBN0:
         rpa_intraband='lindhard',
         rpa_local_fields=False,
         rpa_matrix_elements='one_centre',
+        screened_shells=None,
+        screening_constraint='hubbard',
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
@@ -1072,6 +1074,20 @@ class ACBN0:
             (:class:`PAOFLOW.acbn0_rpa.PlaneWaveStates`; the cutoffs come from
             ``scf.out``, and the rebuilt orbitals are checked against S(k)). About
             ten times slower; needs a basis built from ``basispath`` alone.
+        screened_shells : iterable of str, optional
+            Hubbard shells (keys of :meth:`set_hubbard_parameters`) whose monopole
+            is screened; the others keep the bare :math:`F^0` of the mapping.
+            Default ``None``: every shell, as before. ``['Zn-3d']`` in ZnO screens
+            the cation d and leaves the anion p at its unscreened ACBN0 value
+            (selective screening: the KS gap follows the anion-p U, the d depth
+            the cation-d U). With ``'rpa'`` the shifts of every shell are
+            computed and reported (``delta_F0_rpa``); only these are applied.
+        screening_constraint : {'hubbard', 'screened'}, optional
+            Manifolds of the constraint (the transitions removed from the
+            polarisability, and the Hubbard part of the density of states of the
+            Thomas-Fermi and Lindhard models): ``'hubbard'`` (default) all
+            Hubbard shells, ``'screened'`` the screened ones only (the correlated
+            subspace of a constrained RPA for those shells).
         screening_smearing : float, optional
             Width (eV) of the Gaussian that samples the density of states at
             E_F for ``screening``. Default: ``degauss`` of the template, else
@@ -1227,6 +1243,14 @@ class ACBN0:
                 f"rpa_matrix_elements must be 'one_centre' or 'exact', got {rpa_matrix_elements!r}"
             )
         self.rpa_matrix_elements = rpa_matrix_elements
+        self.screened_shells = None if screened_shells is None else tuple(screened_shells)
+        if self.screened_shells is not None and not self.screened_shells:
+            raise ValueError('screened_shells must name at least one Hubbard shell (or be None)')
+        if screening_constraint not in ('hubbard', 'screened'):
+            raise ValueError(
+                f"screening_constraint must be 'hubbard' or 'screened', got {screening_constraint!r}"
+            )
+        self.screening_constraint = screening_constraint
         if screening == 'rpa':
             if not self.use_local_basis or not self.basispath:
                 raise ValueError(
@@ -2023,7 +2047,9 @@ class ACBN0:
 
         spin_sets = [eigvec_up] if nspin == 1 else [eigvec_up, eigvec_dn]
         if self.screening is not None:
-            hub_idx = np.unique(np.concatenate([manifolds[o][0] for o in self.uVals]))
+            hub_idx = np.unique(
+                np.concatenate([manifolds[o][0] for o in self._constraint_shells(self.uVals)])
+            )
             self._screening_length(
                 spin_sets, Sks, kwght, hub_idx, 2.0 if nspin == 1 else 1.0, volume_bohr3
             )
@@ -2078,8 +2104,11 @@ class ACBN0:
                 data['DR_up_bare'], data['DR_dn_bare'] = bare_dm
             uj = self._hartree_numerators(data)
             info = self._map_UJ(uj, den_U, den_J, delta_F0, F0_radial)
+            if self.screening is not None:
+                info['screened'] = self._is_screened(orb)
             if self.screening == 'rpa':
                 info['F0_rpa_discrete'] = self.HARTREE_TO_EV * self._rpa_result['F0_discrete'][orb]
+                info['delta_F0_rpa'] = self.HARTREE_TO_EV * self._rpa_delta[orb]
             self.last_UJ[orb] = info
             self._write_UJ(orb, info)
             uVals[orb] = self._card_value(info)
@@ -2506,16 +2535,39 @@ class ACBN0:
     #: radial grid (bohr) of the shell densities for the screened monopole
     _RADIAL_GRID = np.linspace(0.0, 20.0, 4001)
 
+    def _is_screened(self, orb: str | None) -> bool:
+        """Whether the monopole of Hubbard shell ``orb`` is screened (``screening`` and ``screened_shells``)."""
+        if self.screening is None:
+            return False
+        shells = getattr(self, 'screened_shells', None)
+        return shells is None or orb in shells
+
+    def _constraint_shells(self, hubbard) -> list:
+        """Hubbard shells of the constraint: all, or with ``screening_constraint='screened'`` the screened
+        ones. Checks that ``screened_shells`` names Hubbard shells and leaves at least one."""
+        hubbard = list(hubbard)
+        shells = getattr(self, 'screened_shells', None)
+        if shells is not None:
+            unknown = sorted(set(shells) - set(hubbard))
+            if unknown:
+                raise ValueError(f'screened_shells {unknown} are not Hubbard shells ({hubbard})')
+        if getattr(self, 'screening_constraint', 'hubbard') == 'screened':
+            return [o for o in hubbard if self._is_screened(o)]
+        return hubbard
+
     def _monopole_shift(self, gauss, orb: str | None = None) -> tuple[float, float | None]:
         """``F0 - F0_scr`` (Hartree) of a shell, and its bare F0 from the radial density.
 
-        Returns ``(0.0, None)`` without ``screening``. Needs :meth:`_screening_length` first, and
-        for ``'rpa'`` :meth:`_rpa_screening`, whose shift of ``orb`` is returned.
+        Returns ``(0.0, None)`` without ``screening``, and a zero shift for a shell outside
+        ``screened_shells``. Needs :meth:`_screening_length` first, and for ``'rpa'``
+        :meth:`_rpa_screening`, whose shift of ``orb`` is returned.
         """
         if self.screening is None:
             return 0.0, None
         r = self._RADIAL_GRID
         rho = shell_radial_density(gauss, r)
+        if not self._is_screened(orb):
+            return 0.0, monopole_coulomb(r, rho)
         if self.screening == 'rpa':
             return float(self._rpa_delta[orb]), monopole_coulomb(r, rho)
         shift = screened_monopole_shift(r, rho, self.screening_info['lambda'], self.screening)
@@ -2674,7 +2726,9 @@ class ACBN0:
             if volume_bohr3 is None:
                 raise ValueError('ACBN0 screening needs the cell volume.')
             hub_idx = np.unique(
-                np.concatenate([idx for _, _, blocks in shells.values() for idx in blocks.values()])
+                np.concatenate(
+                    [idx for o in self._constraint_shells(shells) for idx in shells[o][2].values()]
+                )
             )
             self._screening_length([eigvec], Sks, kwght, hub_idx, 1.0, volume_bohr3)
 
@@ -2700,7 +2754,7 @@ class ACBN0:
                 raise RuntimeError(
                     f'ACBN0 (noncollinear): {len(gauss)} Gaussians for {orb!r}, expected {n_orb}.'
                 )
-            delta_F0, F0_radial = self._monopole_shift(gauss)
+            delta_F0, F0_radial = self._monopole_shift(gauss, orb)
             uj = self._hartree_numerators(
                 {
                     'D_spin': D_spin,
