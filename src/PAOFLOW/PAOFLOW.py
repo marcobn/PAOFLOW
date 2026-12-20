@@ -1249,6 +1249,391 @@ class PAOFLOW:
 
         self.comm.Barrier()
 
+    def _on_rank0(self, work):
+        """Run ``work()`` on rank 0 and broadcast its (small) result; an exception there is raised on every rank."""
+        out, err = None, None
+        if self.rank == 0:
+            try:
+                out = work()
+            except Exception as e:  # re-raised below on every rank, so that no rank waits forever
+                err = e
+        err = self.comm.bcast(err, root=0)
+        if err is not None:
+            raise err
+        return self.comm.bcast(out, root=0)
+
+    def _write_json(self, fname, obj):
+        if self.rank == 0:
+            import json
+            import os
+
+            opath = self.data_controller.data_attributes['opath']
+            os.makedirs(opath, exist_ok=True)
+            with open(os.path.join(opath, fname), 'w') as f:
+                json.dump(obj, f, indent=1)
+
+    def bond_function(
+        self,
+        nocc=None,
+        nsemi=None,
+        nbonds=2,
+        qfac=2.0,
+        sp_shells=None,
+        gap_threshold=0.1,
+        window=1.0,
+        fname='bond_function.json',
+    ):
+        r"""
+        Self-interaction (ww|ww) of the occupied bond function of a tetrahedral sp semiconductor (sACBN0).
+
+        The four occupied bond functions of a diamond or zinc-blende cell are built from the PAO orbitals: Bloch
+        functions in the projected Löwdin gauge of the occupied sp projector, rebuilt on plane waves and Fourier
+        transformed over the k grid to the supercell; (ww|ww) is their Coulomb self-interaction with the
+        potential cut at 0.45 of the shortest supercell vector (:mod:`PAOFLOW.acbn0_bond`). Call it after
+        pao_hamiltonian, on a QE run with the internal projections (``projections(basispath=...,
+        configuration='standard' or 'extended')``) and a full, unshifted n x n x n grid; the bond U of
+        :meth:`bond_hubbard` does not change it.
+
+        Arguments:
+            nocc (int): occupied PAO bands; default nelec / 2
+            nsemi (int): semicore bands below the four occupied sp bands; default nocc - 4
+            nbonds (int): bond functions built (1-4; by symmetry they have the same self-interaction)
+            qfac (float): plane-wave cutoff of the density, q_max / sqrt(ecutwfc); 2 holds |w|^2 without
+                aliasing
+            sp_shells (dict): {element: (s label, p label)} of the bond hybrids; default the valence ns, np
+                shells (n the period: Si 3S 3P, Ga 4S 4P)
+            gap_threshold (float): sp gap (eV) below which the occupied bond projector at a grid k is spanned by
+                the four states of largest bond character instead of the occupied sp bands (PBE Ge at Gamma)
+            window (float): those states are searched up to this many eV above band nocc-1
+            fname (str): json report written in the output directory (None: no file)
+
+        Returns:
+            dict: the report, on every rank; 'wwww_bare_eV' is (ww|ww) in eV, also stored in the attribute
+            'bond_wwww'
+        """
+        from .acbn0_bond import BondGrid, bond_function, default_occupations
+
+        arry, attr = self.data_controller.data_dicts()
+        info = None
+        try:
+            if 'HRs' not in arry:
+                raise KeyError('bond_function needs HRs: call pao_hamiltonian() first')
+            if attr.get('basispath') is None:
+                raise ValueError(
+                    'bond_function needs the radial tables of the basis: projections(basispath=..., '
+                    "configuration='standard' or 'extended')"
+                )
+            nocc, nsemi = default_occupations(attr, nocc, nsemi)
+
+            def work():
+                g = BondGrid(arry, attr, nocc, nsemi, sp_shells)
+                PB, fixed, gapmin = g.bond_projector(gap_threshold, window)
+                out = bond_function(
+                    g, PB, attr['ecutwfc'], attr['ecutrho'], attr['basispath'], nbonds=nbonds, qfac=qfac,
+                    Sks=arry.get('Sks'), kpnts=arry.get('kpnts'), log=print if attr['verbose'] else None,
+                )  # fmt: skip
+                out.update({'min sp gap on grid': gapmin, 'k fixed by bond character': fixed})
+                return out
+
+            info = self._on_rank0(work)
+            attr['bond_wwww'] = info['wwww_bare_eV']
+            if fname:
+                self._write_json(fname, info)
+            if self.rank == 0:
+                print('Bond function: (ww|ww) = %.4f eV' % info['wwww_bare_eV'])
+        except Exception as e:
+            self.report_exception('bond_function')
+            if attr['abort_on_exception']:
+                raise e
+
+        self.report_module_time('Bond function')
+        return info
+
+    def bond_hubbard(
+        self,
+        U,
+        nocc=None,
+        nsemi=None,
+        midgap='auto',
+        sp_shells=None,
+        gap_threshold=0.1,
+        window=1.0,
+        fname='bond_u.json',
+    ):
+        r"""
+        Occupied-bond Hubbard correction of a tetrahedral sp semiconductor (sACBN0 bond U), added to 'HRs'.
+
+        The Hubbard manifold is the four occupied bond functions of the cell; the Dudarev term with n_b = 1 is the
+        scissor dV(k) = -U P_B(k) / 2 on the occupied sp projector P_B, brought back to H(R) on the DFT grid: the
+        occupied sp bands go down by U / 2 and the eigenvectors do not change (:mod:`PAOFLOW.acbn0_bond`). Call it
+        after pao_hamiltonian and before interpolated_hamiltonian, on a full, unshifted n x n x n grid of a
+        diamond or zinc-blende crystal.
+
+        Arguments:
+            U (float): bond U (eV); :meth:`bond_acbn0` finds it self-consistently, U = (ww|ww) / eps_1(0)
+            nocc (int): occupied PAO bands; default nelec / 2
+            nsemi (int): semicore bands below the four occupied sp bands; default nocc - 4
+            midgap (bool or 'auto'): put the energy zero at mid-gap of the corrected grid bands; 'auto' does it
+                when pw.x ran with smearing (its Fermi level then sits at the conduction edge); use it with
+                dielectric_tensor(intraband=False)
+            sp_shells, gap_threshold, window: as in :meth:`bond_function`
+            fname (str): json report written in the output directory (None: no file)
+
+        Returns:
+            dict: the report, on every rank (also the attribute 'bond_hubbard')
+        """
+        from .acbn0_bond import BondGrid, add_to_hrs, default_occupations, resolve_midgap
+
+        arry, attr = self.data_controller.data_dicts()
+        info = None
+        try:
+            if 'HRs' not in arry:
+                raise KeyError('bond_hubbard needs HRs: call it after pao_hamiltonian()')
+            nocc, nsemi = default_occupations(attr, nocc, nsemi)
+            mid = resolve_midgap(attr, midgap)
+
+            def work():
+                g = BondGrid(arry, attr, nocc, nsemi, sp_shells)
+                PB, fixed, gapmin = g.bond_projector(gap_threshold, window)
+                arry['bond_dV'], shift, gap = g.scissor(U, PB, mid)
+                return {'U': float(U), **g.info(), 'midgap': mid, 'min sp gap on grid (U = 0)': gapmin,
+                        'k fixed by bond character': fixed, 'zero shift (eV)': float(shift),
+                        'gap on grid (eV)': float(gap)}  # fmt: skip
+
+            info = self._on_rank0(work)
+            self.data_controller.broadcast_single_array('bond_dV')
+            add_to_hrs(arry['HRs'], arry.pop('bond_dV'))
+            attr['bond_hubbard'] = info
+            if fname:
+                self._write_json(fname, info)
+            if self.rank == 0 and attr['verbose']:
+                print(
+                    'Bond U = %.4f eV added; gap on the grid %.4f eV'
+                    % (U, info['gap on grid (eV)'])
+                )
+        except Exception as e:
+            self.report_exception('bond_hubbard')
+            if attr['abort_on_exception']:
+                raise e
+
+        self.report_module_time('Bond Hubbard U')
+        return info
+
+    def bond_acbn0(
+        self,
+        U_start=None,
+        eps_start=None,
+        wwww=None,
+        nocc=None,
+        nsemi=None,
+        nfft=24,
+        emax=16.0,
+        ne=None,
+        delta=0.1,
+        floor=None,
+        midgap='auto',
+        tol=0.01,
+        maxiter=10,
+        reference=True,
+        ibrav=None,
+        nk=801,
+        nbonds=2,
+        qfac=2.0,
+        sp_shells=None,
+        gap_threshold=0.1,
+        window=1.0,
+    ):
+        r"""
+        Self-consistent bond U of a tetrahedral sp semiconductor, U = (ww|ww) / eps_1(0) (sACBN0).
+
+        (ww|ww) is the self-interaction of the occupied bond function (:meth:`bond_function`) and eps_1(0) the
+        electronic dielectric constant of the corrected bands (independent particles, position dipoles, the mean
+        of the diagonal components), which depends on U through the gap. Each run adds the bond U of
+        :meth:`bond_hubbard` to the DFT 'HRs' and follows the optics pipeline: (bands along the path of ibrav,)
+        interpolated_hamiltonian(nfft), pao_eigh, gradient_and_momenta(position_dipoles=True),
+        adaptive_smearing, dielectric_tensor(d_tensor='diag'). The first run is the DFT reference (U = 0); the
+        second starts from U_start, from (ww|ww) / eps_start, or from (ww|ww) / eps_1(0) of the reference; then
+        U_out = (ww|ww) / eps_1(0)[U_in] is iterated with a guarded secant until |U_out - U_in| < tol. Every
+        run writes to <output directory>/bond_<tag>_<U>; loop.json and bond_function.json go to the output
+        directory. Only PAOFLOW runs: the DFT ground state is not recomputed. Call it after pao_hamiltonian, on a
+        full, unshifted n x n x n grid with the internal projections (as for :meth:`bond_function`).
+
+        Arguments:
+            U_start (float): U of the first corrected run (eV)
+            eps_start (float): or eps_1(0) that gives it, U_start = (ww|ww) / eps_start (e.g. experiment)
+            wwww (float): (ww|ww) in eV, if known; default computed by :meth:`bond_function`
+            nocc, nsemi (int): as in :meth:`bond_function`
+            nfft (int): interpolation grid of the optics (nfft^3)
+            emax, ne, delta: energy range (eV), points (default emax * 80 + 1) and broadening of
+                dielectric_tensor
+            floor (float): minimum adaptive width (eV); default PAOFLOW's (the energy step). eps_1(0) does not
+                depend on it
+            midgap (bool or 'auto'): as in :meth:`bond_hubbard`; with it the Drude term is left out
+            tol (float): convergence threshold on U (eV)
+            maxiter (int): corrected runs after the first
+            reference (bool): run the DFT reference (U = 0) first; needed when neither U_start nor eps_start is
+                given
+            ibrav (int): also write the bands along the standard path of this Bravais lattice (and the path
+                gap in loop.json); nk points on the path
+            nbonds, qfac, sp_shells, gap_threshold, window: as in :meth:`bond_function`
+
+        Returns:
+            dict: the loop report, on every rank: 'U_sc' (eV), 'converged', 'wwww_eV' and the levels of every
+            run in 'runs'. On return the arrays are those of the last run (U = U_sc) after its
+            dielectric_tensor: interpolated Hamiltonian, eigenvalues, momenta and adaptive widths, as for any
+            property computed next on that grid.
+        """
+        import os
+
+        from .acbn0_bond import (
+            BondGrid,
+            add_to_hrs,
+            bond_function,
+            default_occupations,
+            path_gap,
+            propose,
+            read_dielectric,
+            resolve_midgap,
+        )
+
+        arry, attr = self.data_controller.data_dicts()
+        res = None
+        try:
+            if 'HRs' not in arry:
+                raise KeyError('bond_acbn0 needs HRs: call pao_hamiltonian() first')
+            if wwww is None and attr.get('basispath') is None:
+                raise ValueError(
+                    'bond_acbn0 needs the radial tables of the basis for (ww|ww): projections(basispath=..., '
+                    "configuration='standard' or 'extended'), or pass wwww"
+                )
+            if not reference and U_start is None and eps_start is None:
+                raise ValueError(
+                    'bond_acbn0: give U_start or eps_start, or run the reference (U = 0)'
+                )
+            nocc, nsemi = default_occupations(attr, nocc, nsemi)
+            mid = resolve_midgap(attr, midgap)
+            ne = int(emax * 80) + 1 if ne is None else int(ne)
+            base = attr['opath']
+            HRs0 = arry['HRs']  # never changed in place: each run corrects a copy
+            # the state every run starts from (the pipeline caches arrays, e.g. 'velkp_bare', and resets nk1..3)
+            arrays0 = {k: v for k, v in arry.items() if k != 'HRs'}
+            attr0 = dict(attr)
+            grid = {}
+
+            def setup():
+                g = BondGrid(arry, attr, nocc, nsemi, sp_shells)
+                PB, fixed, gapmin = g.bond_projector(gap_threshold, window)
+                grid.update(g=g, PB=PB)
+                out = {
+                    **g.info(),
+                    'min sp gap on grid (U = 0)': gapmin,
+                    'k fixed by bond character': fixed,
+                }
+                if wwww is None:
+                    bf = bond_function(
+                        g, PB, attr['ecutwfc'], attr['ecutrho'], attr['basispath'], nbonds=nbonds, qfac=qfac,
+                        log=print if attr['verbose'] else None,
+                    )  # fmt: skip
+                    bf.update({'min sp gap on grid': gapmin, 'k fixed by bond character': fixed})
+                    os.makedirs(base, exist_ok=True)
+                    import json
+
+                    with open(os.path.join(base, 'bond_function.json'), 'w') as f:
+                        json.dump(bf, f, indent=1)
+                    out.update({'wwww_eV': bf['wwww_bare_eV'], 'spread_A2': bf['spread_A2']})
+                else:
+                    out['wwww_eV'] = float(wwww)
+                return out
+
+            res = self._on_rank0(setup)
+            W = res['wwww_eV']
+            res.update({'midgap': mid, 'nfft': int(nfft), 'floor': floor, 'tol': tol, 'runs': []})
+            if self.rank == 0:
+                print('Bond ACBN0: (ww|ww) = %.4f eV' % W)
+
+            def run(U, tag):
+                def correction():
+                    dV, shift, gap = grid['g'].scissor(U, grid['PB'], mid)
+                    arry['bond_dV'] = dV
+                    return {'zero shift (eV)': float(shift), 'gap on grid (eV)': float(gap)}
+
+                for key in [k for k in arry if k not in arrays0]:
+                    del arry[key]
+                arry.update(arrays0)
+                attr.clear()
+                attr.update(attr0)
+                lv = self._on_rank0(correction)
+                arry['HRs'] = HRs0.copy()
+                self.data_controller.broadcast_single_array('bond_dV')
+                add_to_hrs(arry['HRs'], arry.pop('bond_dV'))
+                attr['opath'] = os.path.join(base, 'bond_%s_%.4f' % (tag, U))
+                if self.rank == 0:
+                    os.makedirs(attr['opath'], exist_ok=True)
+                self.comm.Barrier()
+                if ibrav is not None:
+                    self.bands(ibrav=ibrav, nk=nk, fname='bands')
+                self.interpolated_hamiltonian(nfft1=nfft, nfft2=nfft, nfft3=nfft)
+                self.pao_eigh()
+                self.gradient_and_momenta(position_dipoles=True)
+                self.adaptive_smearing()
+                if floor is not None:  # read by dielectric_tensor
+                    attr['adaptive_smearing_floor'] = float(floor)
+                self.dielectric_tensor(
+                    emax=emax, ne=ne, d_tensor='diag', delta=delta, intraband=not mid
+                )
+
+                def levels():
+                    row = {'tag': tag, 'U_in': float(U), **lv, **read_dielectric(attr['opath'])}
+                    if ibrav is not None:
+                        row.update(path_gap(attr['opath'], nocc))
+                    row['U_out'] = W / row['eps1(0)']
+                    return row
+
+                row = self._on_rank0(levels)
+                res['runs'].append(row)
+                attr['opath'] = base
+                self._write_json('loop.json', res)
+                if self.rank == 0:
+                    print('Bond ACBN0 %s: U_in %.4f  eps1(0) %.4f  U_out %.4f eV'
+                          % (tag, U, row['eps1(0)'], row['U_out']))  # fmt: skip
+                return row
+
+            pts = []
+            if reference:
+                r = run(0.0, 'dft')
+                if U_start is None and eps_start is None:
+                    pts.append((r['U_in'], r['U_out']))
+            U = (
+                U_start
+                if U_start is not None
+                else W / eps_start
+                if eps_start is not None
+                else pts[-1][1]
+            )
+            r = run(U, 'start')
+            pts.append((r['U_in'], r['U_out']))
+            for it in range(maxiter):
+                if abs(r['U_out'] - r['U_in']) < tol:
+                    break
+                r = run(propose(pts), 'sc%d' % it)
+                pts.append((r['U_in'], r['U_out']))
+            res['converged'] = bool(abs(r['U_out'] - r['U_in']) < tol)
+            res['U_sc'] = r['U_in']
+            attr['opath'] = base
+            attr['bond_wwww'] = W
+            attr['bond_acbn0'] = {'U_sc': res['U_sc'], 'converged': res['converged'], 'wwww_eV': W}
+            self._write_json('loop.json', res)
+            if self.rank == 0:
+                print('Bond ACBN0: U = %.4f eV (%s)' % (res['U_sc'], 'converged' if res['converged'] else
+                                                         'not converged'))  # fmt: skip
+        except Exception as e:
+            self.report_exception('bond_acbn0')
+            if attr['abort_on_exception']:
+                raise e
+
+        self.report_module_time('Bond ACBN0')
+        return res
+
     def spinor_basis(self):
         """
         Rewrite the Hamiltonian in block-ordered spinors (all orbitals spin up, then spin down)

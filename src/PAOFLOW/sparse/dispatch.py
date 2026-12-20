@@ -75,6 +75,18 @@ _TO_DENSE = (
 _PHONON = 'it drives finite-displacement DFT runs and their force constants, not H(R); ' + _TO_DENSE
 
 DENSE_ONLY_REASONS = {
+    'bond_function': (
+        'it diagonalises H(k) from the dense HRs on the full DFT grid and rebuilds the bond functions '
+        'on plane waves over that grid; ' + _TO_DENSE
+    ),
+    'bond_hubbard': (
+        'it diagonalises H(k) from the dense HRs on the full DFT grid and adds the bond correction to '
+        'every block of the dense HRs; ' + _TO_DENSE
+    ),
+    'bond_acbn0': (
+        'it diagonalises H(k) from the dense HRs on the full DFT grid and reruns the dense optics '
+        'pipeline from a copy of the dense HRs for every U; ' + _TO_DENSE
+    ),
     'coupled_optical_response': (
         'it builds the periodic parts of the Bloch functions from the PAO basis on the FFT grid '
         'of the cell and Wigner-Seitz interpolates the dense HRs for a GMRES density response '

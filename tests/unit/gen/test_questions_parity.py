@@ -282,6 +282,26 @@ ACBN0_SCENARIOS = {
     'no_manifold': {'manifold': ''},
 }
 
+#: The sACBN0 presets (20 December 2026): the frozen prompts stop at the preset question, so these
+#: take part in the builder-key coverage, not in the parity runs.
+ACBN0_NEW_SCENARIOS = {
+    'sacbn0_metals': {'Coulomb interaction': 'metals', 'manifold': ['Cu-3d 2.0', '']},
+    'sacbn0_selective': {
+        'Coulomb interaction': 'selective',
+        'manifold': ['Zn-3d 2.0', 'O-2p 1.0', ''],
+    },
+    'sacbn0_bond': {
+        'Coulomb interaction': 'bond',
+        'first corrected run': '11.9',
+        'minimum adaptive width': '0.1',
+    },
+    'sacbn0_custom': {
+        'Coulomb interaction': 'custom',
+        'Screening of the monopole': 'lindhard',
+        'manifold': ['Ni-3d 2.0', ''],
+    },
+}
+
 
 @pytest.mark.parametrize('name', sorted(ACBN0_SCENARIOS))
 def test_acbn0_workflow_parity(name, qe_dir, monkeypatch, capsys):
@@ -519,7 +539,13 @@ def _builders(name: str) -> list:
             linear_response_calls,
             *common,
         ],
-        'acbn0': [pd.build_acbn0_script, pd.build_acbn0_plot_script, *common],
+        'acbn0': [
+            pd.build_acbn0_script,
+            pd.build_acbn0_plot_script,
+            pd.build_acbn0_bond_script,
+            pd.build_acbn0_bond_plot_script,
+            *common,
+        ],
         'phonon': [
             pd.build_phonon_script,
             pd.build_phonon_plot_script,
@@ -671,7 +697,7 @@ LANDAUER_SCENARIOS = {
 SCENARIOS = {
     'run': {**RUN_SCENARIOS, **RUN_NEW_SCENARIOS},
     'landauer': LANDAUER_SCENARIOS,
-    'acbn0': ACBN0_SCENARIOS,
+    'acbn0': {**ACBN0_SCENARIOS, **ACBN0_NEW_SCENARIOS},
     'phonon': PHONON_SCENARIOS,
     'elphon': {**ELPHON_SCENARIOS, **ELPHON_NEW_SCENARIOS},
     'sscha': SSCHA_SCENARIOS,

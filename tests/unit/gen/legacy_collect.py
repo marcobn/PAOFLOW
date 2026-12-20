@@ -384,6 +384,15 @@ def collect_acbn0(common):
             '  Switching the projector to projwfc for this workflow.'
         )
         cfg['projector'] = 'projwfc'
+    # added 20 December 2026 (sACBN0): the Coulomb interaction, asked with on-site U only; the
+    # follow-up questions of the sACBN0 presets are covered by ACBN0_NEW_SCENARIOS, not by parity
+    from PAOFLOW.gen.questions.acbn0 import SACBN0_PRESETS, SACBN0_PROMPT
+
+    cfg['sacbn0'] = (
+        ask_choice(SACBN0_PROMPT, list(SACBN0_PRESETS), 'acbn0')
+        if not cfg['use_intersite_v']
+        else 'acbn0'
+    )
     cfg['projection'] = ask('Projection scheme', 'ortho-atomic')
     cfg['conv_thr'] = float(ask('U/V convergence threshold (eV)', '0.05'))
     cfg['nk'] = ask_int('Band path k-points (NK)', 400)

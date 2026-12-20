@@ -1121,10 +1121,210 @@ def _emit_standard_properties(props: list[str], needs_spin: bool, cfg: dict) -> 
     return body
 
 
+def build_acbn0_bond_script(cfg):
+    """Assemble the main.acbn0.py of the sACBN0 bond U (tetrahedral sp semiconductors).
+
+    PAOFLOW alone on the save of the working directory (an nscf run on a full, unshifted grid):
+    the bond function, its self-interaction (ww|ww) and the self-consistent U = (ww|ww)/eps1(0)
+    (:meth:`PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0`). No pw.x runs.
+    """
+    lines = [HEADER]
+    lines.append('')
+    lines.append('# ----------------------------------------------------------------------- #')
+    lines.append('# Configuration  (edit freely)                                            #')
+    lines.append('# ----------------------------------------------------------------------- #')
+    lines.append('HERE = os.path.dirname(os.path.abspath(__file__))')
+    lines.append('SAVEDIR = {!r}'.format(cfg['savedir']))
+    lines.append(_format_upfs_line(cfg['upfs']))
+    lines.append('BASISPATH = os.path.join(HERE, {!r}) + os.sep'.format(cfg['basisdir']))
+    lines.append('OUT = {!r}'.format(cfg['outputdir']))
+    lines.append('')
+    lines.append(
+        '# sACBN0 bond U of a diamond or zinc-blende crystal: the Hubbard manifold is the four'
+    )
+    lines.append(
+        '# occupied sp bonds of the cell, the correction the scissor -U P_B / 2 on their projector,'
+    )
+    lines.append(
+        '# and U = (ww|ww) / eps1(0), with (ww|ww) the self-interaction of the bond function built'
+    )
+    lines.append('# from the PAO orbitals, iterated to self-consistency with PAOFLOW alone')
+    lines.append(
+        '# (PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0). The save must come from an nscf run on a full,'
+    )
+    lines.append('# unshifted n x n x n grid.')
+    lines.append('NFFT = {}   # interpolation grid of the optics (NFFT^3)'.format(cfg['bond_nfft']))
+    lines.append(
+        'EPS_START = {!r}   # eps_inf of the first corrected run (None: the DFT eps1(0))'.format(
+            cfg['bond_eps_start']
+        )
+    )
+    lines.append('TOL = {!r}   # convergence threshold on U (eV)'.format(cfg['bond_tol']))
+    lines.append(
+        'FLOOR = {!r}   # minimum adaptive width of eps2 (eV; None: the energy step)'.format(
+            cfg['bond_floor']
+        )
+    )
+    lines.append(
+        'IBRAV = {}   # bands along the standard path of this lattice in every run (0: none)'.format(
+            cfg['ibrav']
+        )
+    )
+    lines.append('NK = {}'.format(cfg['nk']))
+    lines.append('')
+    lines.append(BASIS_GEN_BLOCK)
+    lines.append('')
+    lines.append('def main():')
+    lines.append("    ensure_basis(preset='extended')")
+    lines.append('    if "MPI" in globals():')
+    lines.append('        MPI.COMM_WORLD.Barrier()')
+    lines.append('    p = PAOFLOW.PAOFLOW(')
+    lines.append('        workpath=HERE,')
+    lines.append('        outputdir=OUT,')
+    lines.append('        savedir=os.path.join(HERE, SAVEDIR),')
+    lines.append("        smearing='gauss',")
+    lines.append('        npool=1,')
+    lines.append('        verbose=False,')
+    lines.append('    )')
+    lines.append(
+        '    # the bond function needs the radial tables of the basis (internal projections)'
+    )
+    lines.append("    p.projections(basispath=BASISPATH, configuration='extended')")
+    lines.append('    p.projectability(pthr=0.95, k_weights=True)')
+    lines.append('    p.pao_hamiltonian()')
+    lines.append(
+        '    # DFT reference (U = 0), first corrected run, then U_out = (ww|ww) / eps1(0)[U_in]'
+    )
+    lines.append('    # until |U_out - U_in| < TOL; every run writes OUT/bond_<tag>_<U>, the loop')
+    lines.append('    # OUT/loop.json and the bond function OUT/bond_function.json.')
+    lines.append('    res = p.bond_acbn0(')
+    lines.append('        eps_start=EPS_START,')
+    lines.append('        nfft=NFFT,')
+    lines.append('        floor=FLOOR,')
+    lines.append('        tol=TOL,')
+    lines.append('        ibrav=IBRAV or None,')
+    lines.append('        nk=NK,')
+    lines.append('    )')
+    lines.append('    if RANK == 0 and res is not None:')
+    lines.append("        state = 'converged' if res['converged'] else 'NOT converged'")
+    lines.append(
+        "        print('\\nBond U = {:.4f} eV ({}), (ww|ww) = {:.4f} eV'.format(res['U_sc'], state, "
+        "res['wwww_eV']))"
+    )
+    lines.append('    p.finish_execution()')
+    lines.append('')
+    lines.append('')
+    lines.append('if __name__ == "__main__":')
+    lines.append('    # An error on one MPI rank stops every rank instead of hanging the job.')
+    lines.append('    from PAOFLOW.utils.mpi_guard import run_main')
+    lines.append('')
+    lines.append('    run_main(main)')
+    lines.append('')
+    return '\n'.join(lines)
+
+
+def build_acbn0_bond_plot_script(cfg):
+    """Assemble the plot.acbn0.py of the bond U: bands and eps2 of the DFT and the last run."""
+    body = [
+        'import json',
+        'import numpy as np',
+        'import matplotlib.pyplot as plt',
+        'from PAOFLOW.inputs.read_pao_output import read_band_path_PAO',
+        '',
+        "loop = os.path.join(OUTPUTDIR, 'loop.json')",
+        'if not os.path.exists(loop) and _missing(None):',
+        '    return',
+        'with open(loop) as fh:',
+        '    res = json.load(fh)',
+        "runs = res.get('runs') or []",
+        'if not runs and _missing(None):',
+        '    return',
+        'shown = [runs[0]] if len(runs) == 1 else [runs[0], runs[-1]]',
+        'fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4.5))',
+        'sym_points = None',
+        'for r, col in zip(shown, _SPIN_COLORS):',
+        "    folder = os.path.join(OUTPUTDIR, 'bond_%s_%.4f' % (r['tag'], r['U_in']))",
+        "    label = 'U = %.3f eV' % r['U_in']",
+        "    fb = os.path.join(folder, 'bands_0.dat')",
+        '    if os.path.exists(fb):',
+        '        b = np.loadtxt(fb)[:, 1:]',
+        "        b = b - b[:, res['nocc'] - 1].max()",
+        '        ax1.plot(b, color=col, lw=0.8)',
+        '        ax1.plot([], color=col, label=label)',
+        "        kp = os.path.join(folder, 'kpath_points.txt')",
+        '        if os.path.exists(kp):',
+        '            sym_points = read_band_path_PAO(kp)',
+        "    fe = os.path.join(folder, 'epsi_xx.dat')",
+        '    if os.path.exists(fe):',
+        '        e, e2 = np.loadtxt(fe, usecols=(0, 1), unpack=True)',
+        "        ax2.plot(e, e2, color=col, label='%s, eps1(0) = %.2f' % (label, r['eps1(0)']))",
+        'y_lim = _ewin()',
+        'ax1.set_ylim(*y_lim)',
+        'if sym_points is None:',
+        '    ax1.xaxis.set_visible(False)',
+        'else:',
+        '    ax1.set_xticks(sym_points[0])',
+        '    ax1.set_xticklabels(sym_points[1])',
+        "    ax1.vlines(sym_points[0], y_lim[0], y_lim[1], color='gray', lw=0.5)",
+        "ax1.set_ylabel('E - E(VBM) (eV)')",
+        'ax1.legend()',
+        "ax2.set_xlabel('photon energy (eV)')",
+        "ax2.set_ylabel(r'$\\varepsilon_2$')",
+        'ax2.set_xlim(left=0)',
+        'ax2.legend()',
+        "U = res.get('U_sc', runs[-1]['U_in'])",
+        "fig.suptitle('sACBN0 bond U = %.3f eV, (ww|ww) = %.2f eV' % (U, res['wwww_eV']))",
+        'plt.tight_layout()',
+        'plt.show()',
+    ]
+    header = PLOT_HEADER.replace('__OUTPUTDIR__', repr(cfg['outputdir']))
+    header = header.replace('__EMIN__', repr(float(cfg.get('emin', -8.0))))
+    header = header.replace('__EMAX__', repr(float(cfg.get('emax', 4.0))))
+    lines = [header, '', '']
+    lines.extend(_plot_func('plot_bond_u', body))
+    lines.append('')
+    lines.append('def main():')
+    lines.append('    global EMIN, EMAX')
+    lines.append(
+        "    parser = argparse.ArgumentParser(description='Bands and eps2 of the sACBN0 bond U.')"
+    )
+    lines.append("    parser.add_argument('--emin', type=float, default=None,")
+    lines.append("                        help='Lower energy-axis limit (eV, rel. VBM).')")
+    lines.append("    parser.add_argument('--emax', type=float, default=None,")
+    lines.append("                        help='Upper energy-axis limit (eV, rel. VBM).')")
+    lines.append('    args = parser.parse_args()')
+    lines.append('    EMIN = args.emin if args.emin is not None else EMIN')
+    lines.append('    EMAX = args.emax if args.emax is not None else EMAX')
+    lines.append('    plot_bond_u()')
+    lines.append('')
+    lines.append('')
+    lines.append('if __name__ == "__main__":')
+    lines.append('    main()')
+    lines.append('')
+    return '\n'.join(lines)
+
+
+def _sacbn0_lines(options):
+    """The SACBN0 constant of the ACBN0 script (keyword arguments of ACBN0)."""
+    lines = [
+        '',
+        '# sACBN0: screened Coulomb interaction of the Hubbard shells (see the parameters of',
+        '# PAOFLOW.ACBN0.ACBN0: mapping, screening, rpa_*, screened_shells, screening_constraint).',
+        '# The RPA needs the internal projections and the full, unshifted k grid of the nscf run.',
+        'SACBN0 = dict(',
+    ]
+    lines.extend('    {}={!r},'.format(key, value) for key, value in options.items())
+    lines.append(')')
+    return lines
+
+
 def build_acbn0_script(cfg):
     """Assemble an ACBN0 / eACBN0 main.py from the collected config."""
+    if cfg.get('sacbn0') == 'bond':
+        return build_acbn0_bond_script(cfg)
     use_v = cfg['use_intersite_v']
     hubbard = cfg['hubbard']
+    sacbn0 = cfg.get('sacbn0_options') or {}
 
     lines = [HEADER]
     lines.append('')
@@ -1180,6 +1380,8 @@ def build_acbn0_script(cfg):
         f'USE_LOCAL_BASIS = {not _uses_projwfc(cfg)}   # False -> QE projwfc.x projectors '
         '(required for eACBN0 V)'
     )
+    if sacbn0:
+        lines.extend(_sacbn0_lines(sacbn0))
     lines.append('')
     lines.append('# Hubbard manifolds and their initial U (eV).')
     lines.append('HUBBARD_INIT = {')
@@ -1253,6 +1455,8 @@ def build_acbn0_script(cfg):
     lines.append('        basispath=BASISPATH,')
     lines.append("        configuration='standard',")
     lines.append('        gaussian_threshold=GAUSSIAN_THRESHOLD,')
+    if sacbn0:
+        lines.append('        **SACBN0,')
     lines.append('    )')
     lines.append(
         '    # First QE run: a plain-DFT scf (every U at 1e-4 eV: QE rejects exactly 0) that seeds the'
@@ -2765,6 +2969,8 @@ def build_acbn0_plot_script(cfg):
     the joint U+V solution).  This script overlays whichever of those cases are
     present so they can be compared directly on a single figure.
     """
+    if cfg.get('sacbn0') == 'bond':
+        return build_acbn0_bond_plot_script(cfg)
     body = [
         'import numpy as np  # noqa: F401',
         'import matplotlib.pyplot as plt',

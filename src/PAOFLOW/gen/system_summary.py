@@ -202,6 +202,7 @@ def read_save_summary(savedir: str) -> dict[str, Any] | None:
         if grid is not None and all(k in grid.attrib for k in ('nk1', 'nk2', 'nk3'))
         else None
     )
+    kshift = [int(grid.attrib.get(k, 0)) for k in ('k1', 'k2', 'k3')] if kgrid is not None else None
     gap = (lumo - homo) * HARTREE_EV if homo is not None and lumo is not None else None
     lowest = [
         float(values.text.split()[0])
@@ -235,6 +236,7 @@ def read_save_summary(savedir: str) -> dict[str, Any] | None:
         'occupations': occupations,
         'smearing': smearing.text.strip() if smearing is not None and smearing.text else None,
         'kgrid': kgrid,
+        'kshift': kshift,  # the Monkhorst-Pack offsets (0 or 1 per axis)
         'nks': int(bands.findtext('nks') or 0),
         'functional': (output.findtext('dft/functional') or '').strip(),
         'metal': occupations not in (None, 'fixed') and (gap is None or gap <= 0.0),
