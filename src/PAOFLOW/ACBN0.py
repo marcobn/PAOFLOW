@@ -66,6 +66,8 @@ Public API
   :attr:`vVals` so the ``HUBBARD`` card emits ``V`` lines; used by
   :class:`eACBN0` and for fixed-V runs.
 - :meth:`ACBN0.optimize_hubbard_U` — outer self-consistent loop.
+- :meth:`ACBN0.optimize_bond_hubbard_U` — the same loop coupled with the bond
+  U of a tetrahedral sp semiconductor (sACBN0, :mod:`PAOFLOW.acbn0_bond`).
 - :meth:`ACBN0.run_dft` — one shot of pw.x (scf) + pw.x (nscf) with the
   current ``HUBBARD`` card injected (+ projwfc.x on the ``projwfc.x`` route).
 - :meth:`ACBN0.run_paoflow` — invoke PAOFLOW on the QE save folder to
@@ -168,7 +170,7 @@ import pickle
 import re
 import subprocess
 import warnings
-from os.path import expanduser, isfile, join
+from os.path import expanduser, isdir, isfile, join
 
 import numpy as np
 from mpi4py import MPI
@@ -1006,6 +1008,7 @@ class ACBN0:
         rpa_matrix_elements='one_centre',
         screened_shells=None,
         screening_constraint='hubbard',
+        bond_U=None,
     ):
         """Initialize the ACBN0 self-consistent U driver.
 
@@ -1089,6 +1092,17 @@ class ACBN0:
             Thomas-Fermi and Lindhard models): ``'hubbard'`` (default) all
             Hubbard shells, ``'screened'`` the screened ones only (the correlated
             subspace of a constrained RPA for those shells).
+        bond_U : float, optional
+            Bond U (eV) of a diamond or zinc-blende crystal (sACBN0,
+            :meth:`PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0`), seen by
+            ``screening='rpa'``: the four occupied sp bands ``nocc-4 .. nocc-1``
+            of the PAO spectrum (``nocc`` from the electrons of ``scf.out``, or
+            :attr:`bond_nocc`) are lowered by ``bond_U/2`` in the energies of the
+            RPA, and the zero is moved to the mid-gap of the shifted bands
+            (:func:`PAOFLOW.acbn0_bond.rpa_scissor`). The bond U is the scissor
+            ``-U P_B/2`` of the PAO Hamiltonian, so the eigenvectors, the density
+            matrices and the QE runs do not see it. Set at every cycle by
+            :meth:`optimize_bond_hubbard_U`. Default ``None``: no shift.
         screening_smearing : float, optional
             Width (eV) of the Gaussian that samples the density of states at
             E_F for ``screening``. Default: ``degauss`` of the template, else
@@ -1252,6 +1266,11 @@ class ACBN0:
                 f"screening_constraint must be 'hubbard' or 'screened', got {screening_constraint!r}"
             )
         self.screening_constraint = screening_constraint
+        if bond_U is not None and screening != 'rpa':
+            raise ValueError("bond_U shifts the bands of screening='rpa' only")
+        self.bond_U = None if bond_U is None else float(bond_U)
+        # Occupied bands of the bond scissor; None: half the electrons of scf.out.
+        self.bond_nocc = None
         if screening == 'rpa':
             if not self.use_local_basis or not self.basispath:
                 raise ValueError(
@@ -1483,20 +1502,48 @@ class ACBN0:
         for key, v_init in items:
             self.vVals[key] = 0.01 if v_init is None else float(v_init)
 
-    def optimize_hubbard_U(self, convergence_threshold=0.01):
+    def optimize_hubbard_U(self, convergence_threshold=0.01, maxiter=None):
+        """Self-consistent U: pw.x, PAOFLOW and ACBN0 until ``max |Delta U| < convergence_threshold``.
+
+        Parameters
+        ----------
+        convergence_threshold : float, optional
+            Threshold (eV) on every U (and J with ``hubbard_J``).
+        maxiter : int, optional
+            Stop after this many iterations even if not converged. Default ``None``: no limit.
+
+        Returns
+        -------
+        bool
+            Whether the loop converged. :attr:`u_history` keeps, per iteration, the input and output
+            U of every shell and the scalar entries of :attr:`last_UJ` (and the :attr:`bond_U` of the
+            RPA, if set). :attr:`uVals` holds the output U of the last iteration.
+        """
         print('\nBeginning self-consistent loop.\n')
         itr = 0
         converged = False
-        while not converged:
+        self.u_history = []
+        while not converged and (maxiter is None or itr < maxiter):
             itr += 1
             print(f'Iteration #{itr}\n')
 
             self.run_dft(self.prefix, self.uspecies, self.uVals)
 
-            save_prefix = self.blocks['control']['prefix'].strip('"').strip("'")
+            save_prefix = self._save_prefix()
             self.run_paoflow(self.prefix, save_prefix)
 
             new_U = self.run_acbn0(self.prefix)
+
+            row = {'iteration': itr}
+            if getattr(self, 'bond_U', None) is not None:
+                row['bond_U'] = self.bond_U
+            for k, v in new_U.items():
+                info = self.last_UJ.get(k, {})
+                row[k] = {'U_in': float(self.uVals[k]), 'U_out': float(v)}
+                row[k].update(
+                    {n: x for n, x in info.items() if not isinstance(x, (list, dict, np.ndarray))}
+                )
+            self.u_history.append(row)
 
             converged = True
             print('\nNew U values:')
@@ -1515,23 +1562,329 @@ class ACBN0:
             print(flush=True)
 
             self.uVals = new_U
+        return converged
 
-    def exec_QE(self, executable, fname):
+    def _save_prefix(self):
+        """``prefix`` of the ``&control`` namelist of the template (the name of the QE save)."""
+        return self.blocks['control']['prefix'].strip('"').strip("'")
+
+    def _savedir(self):
+        """The QE save folder of the template (``outdir/<prefix>.save``), relative to the working directory."""
+        outdir = self.blocks.get('control', {}).get('outdir', '')
+        outdir = outdir.strip().strip('"').strip("'")
+        savedir = f'{self._save_prefix()}.save'
+        return join(outdir, savedir) if outdir else savedir
+
+    @staticmethod
+    def _read_nelec(fname):
+        """Number of electrons of a ``pw.x`` output."""
+        with open(fname) as f:
+            for line in f:
+                if 'number of electrons' in line:
+                    return float(line.split('=')[1].split()[0])
+        raise RuntimeError(f'no number of electrons in {fname}')
+
+    def _rpa_bands(self, eig_sets):
+        """The band energies handed to the RPA: with :attr:`bond_U` set, those of the bond scissor.
+
+        :func:`PAOFLOW.acbn0_bond.rpa_scissor` with ``nocc`` = :attr:`bond_nocc`, or half the electrons of
+        ``scf.out``. Without a bond U, ``eig_sets`` unchanged.
+        """
+        U = getattr(self, 'bond_U', None)
+        if U is None:
+            return eig_sets
+        from .acbn0_bond import rpa_scissor
+
+        nocc = getattr(self, 'bond_nocc', None)
+        if nocc is None:
+            nelec = self._read_nelec('scf.out')
+            if len(eig_sets) != 1 or abs(nelec / 2 - round(nelec / 2)) > 1e-6:
+                raise ValueError(
+                    f'bond_U: {nelec:g} electrons in {len(eig_sets)} spin channel(s); set bond_nocc'
+                )
+            nocc = round(nelec / 2)
+        new, info = rpa_scissor(eig_sets, U, nocc)
+        e0 = np.asarray(eig_sets[0][0][0], dtype=float)
+        lo, hi = max(nocc - 6, 0), min(nocc + 2, e0.size)
+        print(
+            f'ACBN0 bond scissor in the RPA: -{info["shift"]:.4f} eV on bands {nocc - 4}..{nocc - 1}, '
+            f'zero moved by {info["zero"]:+.4f} eV (shifted gap {info["gap"]:.3f} eV); first k, '
+            f'bands {lo}..{hi - 1}: ' + ' '.join(f'{x:.3f}' for x in e0[lo:hi]),
+            flush=True,
+        )
+        self.screening_info['bond_scissor'] = dict(info, U=U, nocc=nocc)
+        return new
+
+    def optimize_bond_hubbard_U(
+        self,
+        bond_U=None,
+        convergence_threshold=0.02,
+        maxiter=15,
+        bond_threshold=0.02,
+        maxcycles=4,
+        kgrid=None,
+        nfft=24,
+        eps_start=None,
+        bond_tol=0.01,
+        floor=None,
+        midgap='auto',
+        ibrav=None,
+        nk=801,
+        nocc=None,
+        k_weights=True,
+        bond_basispath=None,
+        mpi_bond=None,
+        summary='bond_hubbard.json',
+    ):
+        """sACBN0 of a tetrahedral sp semiconductor: the bond U coupled with the on-site U of the template.
+
+        The on-site U is that of the Hubbard shells of the template or of :meth:`set_hubbard_parameters`,
+        typically the semicore d of the cation alone, with ``screening='rpa'``, ``screened_shells`` those
+        shells and ``screening_constraint='screened'``; the anion p gets no U, the bond U takes its place. The
+        two corrections see each other in one way each:
+
+        - the on-site U comes from the RPA of the PAO bands with the bond scissor (:attr:`bond_U`,
+          :meth:`_rpa_bands`): the bond U opens the gap that screens the d;
+        - the bond U, ``U_b = (ww|ww) / eps1(0)``, comes from the DFT+U ground state of the on-site U, by
+          :meth:`PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0` (PAOFLOW alone on the nscf of that ground state; QE never
+          sees the bond U).
+
+        Each cycle runs :meth:`optimize_hubbard_U` at fixed ``U_b`` (until ``convergence_threshold``, at most
+        ``maxiter`` iterations), the DFT+U ground state at the converged U (scf and nscf), and the bond loop on
+        it in ``bond_<cycle>/`` of the working directory: on the save of that nscf, or on a fresh nscf on a
+        ``kgrid`` grid (same template, Hubbard card and charge density; only the k grid changes). The bond loop
+        starts from the ``U_b`` of the cycle, after the reference run at ``U_b = 0`` (the on-site U alone). The
+        cycles stop when the bond U changes by less than ``bond_threshold``, at most ``maxcycles``.
+
+        Parameters
+        ----------
+        bond_U : float, optional
+            Starting bond U (eV). Default ``None``: a bond loop (cycle 0) on the DFT+U ground state of the
+            starting on-site U, from ``eps_start`` or from the eps1(0) of that ground state.
+        convergence_threshold, maxiter : float, int, optional
+            Of the on-site loop (eV; iterations per cycle).
+        bond_threshold, maxcycles : float, int, optional
+            Of the outer loop (eV; cycles).
+        kgrid : int or tuple of 3 int, optional
+            k grid of the nscf of the bond loop (needs ``<prefix>.nscf.in`` with ``K_POINTS automatic``).
+            Default ``None``: the nscf of the on-site loop. The bond U needs a denser grid than the RPA of the
+            on-site U (18^3 against 8^3 in the sACBN0 semiconductors).
+        nfft, eps_start, floor, midgap, ibrav, nk : optional
+            Of :meth:`PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0` (``eps_start`` only in cycle 0).
+        bond_tol : float, optional
+            Convergence threshold (eV) of the bond loop of each cycle (``tol`` of ``bond_acbn0``).
+        nocc : int, optional
+            Occupied bands of the bond scissor and of the bond loop. Default: half the electrons of
+            ``scf.out``.
+        k_weights : bool, optional
+            ``k_weights`` of the projectability of the bond loop
+            (:meth:`PAOFLOW.PAOFLOW.PAOFLOW.projectability`): on an nscf in the irreducible wedge, the
+            band count and shift of the full grid (default ``True``); ``False``, the plain mean over the
+            stored k points (the sACBN0 campaign). A small effect on the bond U: GaAs, DFT+U_d, 18^3
+            wedge, 24 or 25 bands kept and eps1(0) 13.883 or 13.898 with one set of radial tables, the
+            same 12.4877 with PAOFLOW's BASIS.
+        bond_basispath : str, optional
+            Radial tables of the projections of the bond loop (``configuration='extended'``). Default
+            ``basispath``. eps1(0) and (ww|ww) depend on them through the diffuse shells of the preset:
+            GaAs, DFT+U_d, eps1(0) 13.90 and (ww|ww) 11.65 eV with the tables of the on-site loop of
+            the sACBN0 campaign, 12.49 and 11.51 eV with PAOFLOW's BASIS, which that campaign used for
+            the bond U (U_b 0.97 against 1.09 eV).
+        mpi_bond : str, optional
+            Launcher of the bond loop (PAOFLOW under MPI). Default ``mpi_python``.
+        summary : str, optional
+            JSON report written to the working directory after every cycle.
+
+        Returns
+        -------
+        dict
+            The report: per cycle the input and output bond U, the converged on-site U, its iterations
+            (:attr:`u_history`), (ww|ww), the reference run of the bond loop ('d_only', U_b = 0) and its last
+            run ('final'); 'converged', 'U_b' and 'U' (the on-site U) at the end. :attr:`bond_U` holds the last
+            bond U and :attr:`uVals` the on-site U converged with the bond U before it.
+        """
+        import json
+        import time
+
+        if self.screening != 'rpa':
+            raise ValueError(
+                "optimize_bond_hubbard_U needs screening='rpa' (the bond U enters the RPA)"
+            )
+        if self.nspin != 1 or self.noncolin:
+            raise NotImplementedError(
+                'the bond U is implemented for spin-unpolarized templates only'
+            )
+        if kgrid is not None and not self._has_nscf:
+            raise ValueError(f'kgrid needs the nscf template {self.prefix}.nscf.in')
+        self.bond_nocc = None if nocc is None else int(nocc)
+        mpi_bond = self.mpi_python if mpi_bond is None else mpi_bond
+        bond_args = {'kgrid': kgrid, 'nfft': nfft, 'tol': bond_tol, 'floor': floor, 'midgap': midgap,
+                     'ibrav': ibrav, 'nk': nk, 'nocc': self.bond_nocc, 'k_weights': bool(k_weights),
+                     'basispath': self.basispath if bond_basispath is None else bond_basispath,
+                     'mpi_bond': mpi_bond}  # fmt: skip
+        t0 = time.time()
+        report = {'prefix': self.prefix, 'shells': list(self.uVals), 'U_b_start': bond_U,
+                  'U_start': {k: float(v) for k, v in self.uVals.items()}, 'kgrid': kgrid, 'nfft': nfft,
+                  'floor': floor, 'k_weights': bool(k_weights), 'basispath': bond_args['basispath'],
+                  'cycles': []}  # fmt: skip
+
+        def write():
+            with open(summary, 'w') as f:
+                json.dump(report, f, indent=1, default=float)
+
+        def bond_record(loop):
+            return {'wwww_eV': loop['wwww_eV'], 'U_b_out': loop['U_sc'],
+                    'bond_converged': loop.get('converged'), 'd_only': loop['runs'][0],
+                    'final': loop['runs'][-1]}  # fmt: skip
+
+        U_b = None if bond_U is None else float(bond_U)
+        if U_b is None:
+            print(
+                '\nsACBN0 cycle 0: bond loop on the DFT+U ground state of the starting U\n',
+                flush=True,
+            )
+            self.run_dft(self.prefix, self.uspecies, self.uVals)
+            loop = self._bond_loop(0, None, eps_start=eps_start, **bond_args)
+            report['cycles'].append({'cycle': 0, 'U_b_in': None, 'U': dict(self.uVals),
+                                     **bond_record(loop)})  # fmt: skip
+            U_b = float(loop['U_sc'])
+            report['U_b_start'] = U_b
+            write()
+        done = False
+        for cyc in range(1, maxcycles + 1):
+            self.bond_U = U_b
+            print(f'\nsACBN0 cycle {cyc}: on-site U with the RPA bond scissor of U_b = {U_b:.4f} eV\n',
+                  flush=True)  # fmt: skip
+            conv = self.optimize_hubbard_U(convergence_threshold, maxiter=maxiter)
+            self.run_dft(self.prefix, self.uspecies, self.uVals)  # ground state at the converged U
+            loop = self._bond_loop(cyc, U_b, eps_start=None, **bond_args)
+            report['cycles'].append({'cycle': cyc, 'U_b_in': U_b, 'U': dict(self.uVals),
+                                     'U_converged': conv, 'U_history': self.u_history,
+                                     **bond_record(loop)})  # fmt: skip
+            done = abs(loop['U_sc'] - U_b) < bond_threshold
+            print(f'sACBN0 cycle {cyc}: U {dict(self.uVals)} ({"converged" if conv else "NOT converged"}, '
+                  f'{len(self.u_history)} it); U_b {U_b:.4f} -> {loop["U_sc"]:.4f} eV', flush=True)  # fmt: skip
+            U_b = float(loop['U_sc'])
+            report.update(converged=done, U_b=U_b, U=dict(self.uVals), wall_s=time.time() - t0)
+            write()
+            if done:
+                break
+        self.bond_U = U_b
+        report.update(converged=done, U_b=U_b, U=dict(self.uVals), wall_s=time.time() - t0)
+        write()
+        print(f'\nsACBN0: U_b = {U_b:.4f} eV, U = {dict(self.uVals)} '
+              f'({"converged" if done else "NOT converged"})\n', flush=True)  # fmt: skip
+        return report
+
+    def _bond_nscf(self, d, kgrid):
+        """A fresh nscf of the current DFT+U ground state on a ``kgrid`` grid, in ``d``; returns its save.
+
+        The input is the nscf template with the current Hubbard card, the k grid replaced and ``outdir`` set
+        to ``d``; the save starts from the charge density, the Hubbard occupations (``occup.txt``) and the
+        pseudopotentials of the save of the working directory.
+        """
+        import glob
+        import shutil
+        from os import makedirs
+        from os.path import abspath, isabs
+
+        from .inputs.file_io import create_atomic_inputfile, struct_from_inputfile_QE
+
+        k = (int(kgrid),) * 3 if np.isscalar(kgrid) else tuple(int(x) for x in kgrid)
+        if len(k) != 3 or min(k) < 1:
+            raise ValueError(f'kgrid must be an int or three ints, got {kgrid!r}')
+        blocks, cards = struct_from_inputfile_QE(f'{self.prefix}.nscf.in')
+        head = cards.get('K_POINTS', [''])[0]
+        if 'automatic' not in head.lower():
+            raise ValueError(
+                f'kgrid needs K_POINTS automatic in {self.prefix}.nscf.in, got {head!r}'
+            )
+        cards['K_POINTS'] = [head, f'  {k[0]} {k[1]} {k[2]} 0 0 0']
+        cards['HUBBARD'] = self.hubbard_card()
+        for key, v in self.hubbard_occ.items():
+            blocks['system'][key] = v
+        ctrl = blocks.setdefault('control', {})
+        ctrl['outdir'] = f"'{d}'"
+        pdir = expanduser(ctrl.get('pseudo_dir', '').strip('"').strip("'"))
+        if pdir and not isabs(pdir):
+            ctrl['pseudo_dir'] = f"'{abspath(pdir)}'"
+        src = abspath(self._savedir())
+        dst = join(d, f'{self._save_prefix()}.save')
+        if isdir(dst):
+            shutil.rmtree(dst)
+        makedirs(dst)
+        for name in ('charge-density.dat', 'data-file-schema.xml', 'occup.txt'):
+            if isfile(join(src, name)):
+                shutil.copy(join(src, name), dst)
+        for upf in glob.glob(join(src, '*.upf')) + glob.glob(join(src, '*.UPF')):
+            shutil.copy(upf, dst)
+        create_atomic_inputfile(join(d, 'nscf'), blocks, cards)
+        self.exec_QE('pw.x', 'nscf.in', cwd=d)
+        return dst
+
+    def _bond_loop(
+        self,
+        tag,
+        U_start,
+        kgrid,
+        nfft,
+        eps_start,
+        tol,
+        floor,
+        midgap,
+        ibrav,
+        nk,
+        nocc,
+        k_weights,
+        basispath,
+        mpi_bond,
+    ):
+        """The bond loop of one cycle in ``bond_<tag>/`` (``compute_bond.py`` under ``mpi_bond``); its loop.json."""
+        import json
+        from os import getcwd, makedirs, sep
+        from os.path import abspath
+
+        d = join(getcwd(), f'bond_{tag}')
+        makedirs(d, exist_ok=True)
+        savedir = self._bond_nscf(d, kgrid) if kgrid is not None else abspath(self._savedir())
+        loop = {'U_start': U_start, 'eps_start': eps_start, 'nfft': int(nfft), 'tol': float(tol),
+                'floor': floor, 'midgap': midgap, 'ibrav': ibrav, 'nk': int(nk)}  # fmt: skip
+        if nocc is not None:
+            loop.update(nocc=int(nocc), nsemi=int(nocc) - 4)
+        cfg = {'workpath': d, 'savedir': savedir, 'outputdir': 'output', 'configuration': 'extended',
+               'basispath': abspath(basispath) + sep, 'pthr': self.pthr, 'k_weights': bool(k_weights),
+               'loop': loop}  # fmt: skip
+        with open(join(d, 'bond_in.json'), 'w') as f:
+            json.dump(cfg, f, indent=1)
+        with open(join(d, 'compute_bond.py'), 'w') as f:
+            f.write('from PAOFLOW.acbn0_bond import run_bond_worker\n')
+            f.write("run_bond_worker('bond_in.json')\n")
+        command = f'{mpi_bond} {self._python_exec()} compute_bond.py'
+        print(f'Starting Process: {command} > bond.out (in {d})', flush=True)
+        with open(join(d, 'bond.out'), 'w') as out:
+            subprocess.run([tok for tok in command.split(' ') if tok], stdout=out, stderr=subprocess.STDOUT,
+                           check=True, cwd=d)  # fmt: skip
+        with open(join(d, 'output', 'loop.json')) as f:
+            return json.load(f)
+
+    def exec_QE(self, executable, fname, cwd=None):
         exe = expanduser(join(self.qpath, executable))
         fout = fname.replace('in', 'out')
 
         command = f'{self.mpi_qe} {exe} {self.qoption}'
+        where = f' (in {cwd})' if cwd else ''
         print(
-            f'Starting Process: {self.mpi_qe} {exe} {self.qoption} < {fname} > {fout}',
+            f'Starting Process: {self.mpi_qe} {exe} {self.qoption} < {fname} > {fout}{where}',
             flush=True,
         )
-        with open(fname, 'r') as qe_in, open(fout, 'w') as qe_out:
+        base = cwd or ''
+        with open(join(base, fname), 'r') as qe_in, open(join(base, fout), 'w') as qe_out:
             subprocess.run(
                 [tok for tok in command.split(' ') if tok],
                 stdin=qe_in,
                 stdout=qe_out,
                 stderr=subprocess.STDOUT,
                 check=True,
+                cwd=cwd,
             )
 
     def _python_exec(self):
@@ -2306,7 +2659,8 @@ class ACBN0:
         Parameters
         ----------
         eig_sets : list
-            One :meth:`_eigh_all_k` result per spin channel.
+            One :meth:`_eigh_all_k` result per spin channel (with :attr:`bond_U`, shifted by
+            :meth:`_rpa_bands` first).
         Sks : ndarray, shape (n, n, nk)
         kpnts : ndarray, shape (nk, 3)
             ``k.txt``: Cartesian, units of :math:`2\\pi/a`.
@@ -2318,6 +2672,7 @@ class ACBN0:
             Rows :math:`\\mathbf a_i` and atomic positions (bohr).
         volume_bohr3 : float
         """
+        eig_sets = self._rpa_bands(eig_sets)
         alat = self._read_alat('scf.out')
         kcrys = np.asarray(kpnts, dtype=float) @ np.asarray(lattice_bohr).T / alat
         sqrt_s = []

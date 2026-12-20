@@ -574,3 +574,74 @@ def path_gap(opath: str, nocc: int) -> dict:
     vbm = b[:, nocc - 1].max()
     cb = b[:, nocc] - vbm
     return {'Eg (path)': float(cb.min()), 'k_CBM (path index)': int(np.argmin(cb))}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Coupling to the on-site U of ACBN0 (ACBN0.optimize_bond_hubbard_U)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def rpa_scissor(eig_sets: list, U: float, nocc: int) -> tuple[list, dict]:
+    """The band energies of the RPA of ACBN0 with the bond U: occupied sp bands lowered by U/2, zero at mid-gap.
+
+    The bond U is the scissor -U P_B / 2 (:meth:`BondGrid.scissor`): the eigenvectors do not change and the four
+    occupied sp bands ``nocc-4 .. nocc-1`` go down by U/2. The zero is then moved to the mid-gap of the shifted
+    bands (left in place if they overlap): the RPA worker re-centres only gaps above 8 smearing widths, and a
+    smeared DFT Fermi level a few meV below the conduction minimum (Ge) would make it treat the crystal as a metal.
+
+    Parameters
+    ----------
+    eig_sets : list
+        One list of (eig, vec) per spin channel (:meth:`PAOFLOW.ACBN0.ACBN0._eigh_all_k`, eV).
+    U : float
+        Bond U (eV).
+    nocc : int
+        Occupied bands per spin channel.
+
+    Returns
+    -------
+    list
+        The same structure with new energy arrays (the eigenvectors are the same objects).
+    dict
+        'shift' (U/2), 'zero' (the mid-gap moved to zero, eV) and 'gap' (of the shifted bands, eV).
+    """
+    if nocc < 4:
+        raise ValueError(f'rpa_scissor needs the four occupied sp bands below band nocc = {nocc}')
+    shift = 0.5 * float(U)
+    new = []
+    for cache in eig_sets:
+        out = []
+        for eig, vec in cache:
+            e = np.array(eig, dtype=float, copy=True)
+            e[nocc - 4 : nocc] -= shift
+            out.append((e, vec))
+        new.append(out)
+    vbm = max(float(np.max([e[nocc - 1] for e, _ in c])) for c in new)
+    cbm = min(float(np.min([e[nocc] for e, _ in c])) for c in new)
+    mid = 0.5 * (vbm + cbm) if cbm > vbm else 0.0
+    new = [[(e - mid, v) for e, v in c] for c in new]
+    return new, {'shift': shift, 'zero': mid, 'gap': cbm - vbm}
+
+
+def run_bond_worker(fname: str) -> None:
+    """Entry point of ``compute_bond.py`` (ACBN0.optimize_bond_hubbard_U): the bond loop of one cycle.
+
+    Reads the JSON ``fname`` ('workpath', 'savedir', 'outputdir', 'basispath', 'configuration', 'pthr',
+    'k_weights' of :meth:`PAOFLOW.PAOFLOW.PAOFLOW.projectability`, default True, and the keyword arguments of
+    :meth:`PAOFLOW.PAOFLOW.PAOFLOW.bond_acbn0` in 'loop'), builds the PAO Hamiltonian of the save with the internal
+    projections and runs the loop; loop.json goes to ``<workpath>/<outputdir>``. Runs under MPI as any PAOFLOW
+    script.
+    """
+    import json
+
+    from .PAOFLOW import PAOFLOW
+
+    with open(fname) as f:
+        cfg = json.load(f)
+    p = PAOFLOW(workpath=cfg['workpath'], outputdir=cfg['outputdir'], savedir=cfg['savedir'], smearing='gauss',
+                npool=1, verbose=False)  # fmt: skip
+    p.projections(basispath=cfg['basispath'], configuration=cfg['configuration'])
+    p.projectability(pthr=cfg['pthr'], k_weights=bool(cfg.get('k_weights', True)))
+    p.pao_hamiltonian()
+    p.bond_acbn0(**cfg['loop'])
+    p.finish_execution()
