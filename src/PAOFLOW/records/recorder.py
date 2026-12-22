@@ -682,6 +682,44 @@ def formula(atoms: list) -> str:
     return ''.join('%s%s' % (atom, n if n > 1 else '') for atom, n in counts.items())
 
 
+def complete_legacy_run(run: dict) -> dict:
+    """Give a run entry written by an older recorder the fields the readers expect.
+
+    Records written before ``run_id``, ``status`` and the UTC times were added (the
+    ``writers/output_manifest.py`` writer) hold only local ``started`` and ``finished`` times.
+
+    Parameters
+    ----------
+    run : dict
+        One entry of ``runs`` of a ``paoflow_outputs.json``.
+
+    Returns
+    -------
+    dict
+        A copy of the entry with ``run_id`` (derived from the start time and the commit, so
+        the same everywhere), ``status``, ``started_utc`` and ``finished_utc`` filled in
+        when missing; an entry that has them is returned unchanged.
+    """
+    run = dict(run)
+
+    def utc_of(local: str | None) -> str | None:
+        try:
+            return _utc(time.mktime(time.strptime(local, '%Y-%m-%dT%H:%M:%S')))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    if 'started_utc' not in run:
+        run['started_utc'] = utc_of(run.get('started')) or '1970-01-01T00:00:00Z'
+    if 'finished_utc' not in run and run.get('finished'):
+        run['finished_utc'] = utc_of(run['finished']) or run['started_utc']
+    if 'status' not in run:
+        run['status'] = 'finished' if run.get('finished') else 'unfinished'
+    if 'run_id' not in run:
+        seed = '%s|%s|%s' % (run['started_utc'], run.get('paoflow_commit', ''), run.get('nk1', ''))
+        run['run_id'] = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+    return run
+
+
 def run_of_file(root: str, file: str) -> tuple[dict, dict] | None:
     """The run that wrote an output file, from the run record next to it or above it.
 
@@ -711,7 +749,7 @@ def run_of_file(root: str, file: str) -> tuple[dict, dict] | None:
         for run in reversed(runs):
             for entry in run.get('files', []):
                 if entry.get('file') == relative:
-                    return run, entry
+                    return complete_legacy_run(run), entry
         if folder == root or os.path.dirname(folder) == folder:
             return None
         folder = os.path.dirname(folder)

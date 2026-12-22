@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, unquote
 
-from .recorder import MANIFEST, axes_text, call_text, formula, sha256_file
+from .recorder import MANIFEST, axes_text, call_text, complete_legacy_run, formula, sha256_file
 from ..gen.cases import CASE_FILE, SCRIPTS
 
 CRATE = 'ro-crate-metadata.json'
@@ -207,7 +207,11 @@ def collect(root: Path) -> dict[str, Any]:
             entries = json.loads(record.read_text(encoding='utf-8')).get('runs', [])
         except (ValueError, AttributeError):
             entries = []
-        runs += [{**run, 'folder': record.parent} for run in entries if isinstance(run, dict)]
+        runs += [
+            {**complete_legacy_run(run), 'folder': record.parent}
+            for run in entries
+            if isinstance(run, dict)
+        ]
     runs.sort(key=lambda run: run.get('started_utc', ''))
     save_folders: set[Path] = set()
     for run in runs:
