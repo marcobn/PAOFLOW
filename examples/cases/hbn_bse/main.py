@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 
-#from numpy import abs as absolute, rint, zeros
-#from numpy.linalg import inv
-#
-#from PAOFLOW.PAOFLOW import PAOFLOW
-#from PAOFLOW.models.models import HoppingModel
-#from PAOFLOW.utils.constants import BOHR_RADIUS_ANGS
-
 from pathlib import Path
 from pprint import pprint
-#import sys
-
-#PROJECT_ROOT = Path(__file__).resolve().parents[2]
-#sys.path.insert(0, str(PROJECT_ROOT))
 
 from PAOFLOW.spectrum.bse_solver import hamiltonian_from_file
 from PAOFLOW.spectrum.bse_solver import bands_bse, save_bands_bse
+
+from dataclasses import replace
+from numpy import array, pi
+
+from PAOFLOW.PAOFLOW import PAOFLOW
+from PAOFLOW.hamiltonian.bloch_derivatives import bloch_terms_from_HRs
+from PAOFLOW.hamiltonian.bloch_derivatives import hamiltonian_block
+from PAOFLOW.models.models import honeycomb_model
+from PAOFLOW.utils.constants import ANGSTROM_AU, BOHR_RADIUS_ANGS
 
 
 if __name__ == '__main__':
@@ -43,6 +41,4 @@ if __name__ == '__main__':
     rlatv, blat, efermi, hamiltonian = hamiltonian_from_file(params_file)
 
     qpath, exk = bands_bse(parameters, rlatv, blat, efermi, hamiltonian)
-    # qauxv, exk = bands_bse(parameters)
-    # save_bands_bse(qauxv, exk, outfile)
     save_bands_bse(qpath, exk, outfile)

@@ -33,10 +33,8 @@ def bands_bse(parameters, rlatv, blat, efermi, hamiltonian):
     nkpts = parameters['kpath_bse']['nkpts']
     nocpf = parameters['nocpf']
     nv = parameters['nbandsv']
-    params_file = parameters['params_file']
     rk = parameters['rk']
-    # efermi, rlatv, ffactor, hopmatrices, rvec = read_hamiltonian(params_file)
-    blat, dim = recvec(rlatv), int(''.join(c for c in meshtype if c.isdigit()))
+    dim = int(''.join(c for c in meshtype if c.isdigit()))
     vsize, adj = (array([norm(v) for v in blat])/(2*pi))[:dim], [1]*(3 - dim)
     ngrid = [int(max(1, int(rk*v + 1/2))) for v in vsize] + adj
     kpt = monkhorst_pack(ngrid, mshift, blat)
@@ -44,13 +42,11 @@ def bands_bse(parameters, rlatv, blat, efermi, hamiltonian):
     ii, cc, vv = meshgrid(i, c, v, indexing='ij')
     stt = stack((ii.ravel(), cc.ravel(), vv.ravel()), axis=-1)
     qpath = kpathbse(blat, ks, nkpts)
-    #evals, evecs = electronic_eigensystem(kpt, rvec, hopmatrices, ffactor)
     evals, evecs = batch_eigh(hamiltonian(kpt))
     energyk, vectork = select_bands(evals, evecs, efermi, nocpf, nc, nv)
     exk = empty((len(stt), len(qpath)))
     for i, q in enumerate(qpath[:, 1:]):
         qpt = monkhorst_pack(ngrid, mshift, blat, q)
-        #evals, evecs = electronic_eigensystem(qpt, rvec, hopmatrices, ffactor)
         evals, evecs = batch_eigh(hamiltonian(qpt))
         energyq, vectorq = select_bands(evals, evecs, efermi, nocpf, nc, nv)
         exk[:, i] = bse_kq(
