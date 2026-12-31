@@ -90,7 +90,13 @@ def test_single_manifold_species_keep_u_lines():
     driver = _driver(
         {'Ni-3d': 6.0, 'O-2p': 3.0},
         {('Ni-3d', 'O-2p', 1, 3): 0.8},
-        ['ATOMIC_POSITIONS (crystal)', 'Ni 0 0 0', 'Ni 0.5 0.5 0.5', 'O 0.25 0.25 0.25', 'O 0.75 0.75 0.75'],
+        [
+            'ATOMIC_POSITIONS (crystal)',
+            'Ni 0 0 0',
+            'Ni 0.5 0.5 0.5',
+            'O 0.25 0.25 0.25',
+            'O 0.75 0.75 0.75',
+        ],
     )
     assert driver.hubbard_card() == [
         'HUBBARD (ortho-atomic)',
@@ -102,7 +108,11 @@ def test_single_manifold_species_keep_u_lines():
 
 def test_dft_plus_u_card_is_unchanged():
     driver = _driver({'Si-3s': 1.0, 'Si-3p': 2.0}, {}, SI_POSITIONS)
-    assert driver.hubbard_card() == ['HUBBARD (ortho-atomic)', ' U Si-3s 1.000000', ' U Si-3p 2.000000']
+    assert driver.hubbard_card() == [
+        'HUBBARD (ortho-atomic)',
+        ' U Si-3s 1.000000',
+        ' U Si-3p 2.000000',
+    ]
 
 
 def test_without_positions_the_old_card_is_written_with_a_warning():

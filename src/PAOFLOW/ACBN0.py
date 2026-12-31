@@ -1986,7 +1986,11 @@ class ACBN0:
 
         manifolds = self._manifolds_by_species()
         uv = len(self.vVals) > 0
-        multi = {e for e, m in manifolds.items() if uv and len(m) == 2 and all(s in self.uVals for s in m)}
+        multi = {
+            e
+            for e, m in manifolds.items()
+            if uv and len(m) == 2 and all(s in self.uVals for s in m)
+        }
         for e, m in manifolds.items():
             if uv and len(m) > 2:
                 warnings.warn(
