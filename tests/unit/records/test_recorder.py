@@ -466,3 +466,25 @@ def test_a_loaded_file_links_the_run_to_its_parent(tmp_path, monkeypatch):
         'dump_0.json': sha256_file('dump_0.json'),
         'out/sparse_hamiltonian.npz': sha256_file('out/sparse_hamiltonian.npz'),
     }
+
+
+@pytest.mark.unit
+def test_complete_legacy_run_fills_the_fields_of_older_records(tmp_path: Path) -> None:
+    """A record of the older writer (no run_id, status, UTC times) is readable like a new one."""
+    from PAOFLOW.records.recorder import complete_legacy_run, run_of_file
+
+    old = {
+        'paoflow': '4.0.0',
+        'started': '2026-12-19T15:07:46',
+        'finished': '2026-12-19T15:08:27',
+        'files': [{'file': 'a.dat', 'bytes': 1}],
+    }
+    run = complete_legacy_run(old)
+    assert run['status'] == 'finished'
+    assert run['started_utc'].endswith('Z') and run['finished_utc'].endswith('Z')
+    assert run['run_id'] == complete_legacy_run(old)['run_id']
+    assert complete_legacy_run(run) == run
+    (tmp_path / 'paoflow_outputs.json').write_text(json.dumps({'manifest': 1, 'runs': [old]}))
+    (tmp_path / 'a.dat').write_text('0')
+    found = run_of_file(str(tmp_path), 'a.dat')
+    assert found is not None and found[0]['run_id'] == run['run_id']

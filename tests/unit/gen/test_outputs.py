@@ -45,7 +45,10 @@ def test_cli_refuses_to_overwrite_the_driver(workdir, monkeypatch, capsys):
 
 def test_cli_keeps_existing_companions_without_force(workdir, monkeypatch, capsys):
     (workdir / 'plot.acbn0.py').write_text('keep')
-    _feed(monkeypatch, ['acbn0', '', '', '', '', '', '', '', '', '', '', '', '', 'Si-3p 0.5', ''])
+    # 20 December 2026: one more blank for the Coulomb interaction (sACBN0) after intersite V
+    _feed(
+        monkeypatch, ['acbn0', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Si-3p 0.5', '']
+    )
     assert pd.main(['-d', str(workdir)]) == 0
     assert 'Refusing to overwrite plot.acbn0.py' in capsys.readouterr().err
     assert (workdir / 'plot.acbn0.py').read_text() == 'keep'

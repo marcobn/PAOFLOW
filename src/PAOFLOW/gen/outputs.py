@@ -459,6 +459,16 @@ def run_plan(name: str, cfg: dict, files: list[GeneratedFile] | None = None) -> 
                 note='no DFT run; serial (one core), seconds to a minute on the default grids',
             )
         )
+    elif name == 'acbn0' and cfg.get('sacbn0') == 'bond':
+        steps.append(
+            RunStep(
+                'sACBN0 bond U (PAOFLOW on the save, no pw.x)',
+                ('python', driver),
+                mpi=True,
+                note='the bond function runs on the first rank; each optics run of the loop spreads '
+                'over the ranks. The save must come from an nscf run on a full, unshifted grid.',
+            )
+        )
     elif name == 'acbn0':
         steps.append(
             RunStep(
